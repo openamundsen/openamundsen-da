@@ -3122,7 +3122,8 @@ def test_aspect_panel_uses_horizontal_radian_colorbar(tmp_path: Path) -> None:
         plt.close(fig)
 
 
-def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("sector_count", "sectors"), [(4, "N E S W"), (8, "N NE E SE S SW W NW")])
+def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Path, sector_count: int, sectors: str) -> None:
     setup_dir, project_dir = _build_project_fixture(tmp_path)
     # Terrain-unit maps should also work before the model runs on vector-only setups.
     (project_dir / "results" / "grids" / "da_output_grids.nc").unlink()
@@ -3143,7 +3144,7 @@ def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Pat
     )
     project_yaml = project_dir / "project_demo.yml"
     cfg = _read_yaml_file(project_yaml)
-    cfg["data_assimilation"]["terrain_units"] = {"elevation_band_m": 200, "aspect_sectors": 4, "slope_classes": True}
+    cfg["data_assimilation"]["terrain_units"] = {"elevation_band_m": 200, "aspect_sectors": sector_count, "slope_classes": True}
     project_yaml.write_text(yaml.safe_dump(cfg))
     context = load_static_context(project_dir)
     from matplotlib.contour import QuadContourSet
@@ -3157,7 +3158,7 @@ def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Pat
         )
         assert ax.get_title(loc="left") == "Terrain units (n = 5)"
         assert ax.get_xlabel().splitlines() == [
-            "Elevation bands: 200 m", "Aspect sectors: N, E, S, W", "Slope classes: <10° (aspects pooled), 10–<30°, ≥30°",
+            f"Elevation bands: 200 m · Aspect sectors: {sectors}", "Slope classes: <10° (aspects pooled), 10–<30°, ≥30°",
         ]
         contours = [c for c in ax.collections if isinstance(c, QuadContourSet)]
         assert not contours
