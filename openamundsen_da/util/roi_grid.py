@@ -152,7 +152,7 @@ def discover_setup_roi_vector(setup_dir: Path) -> Path | None:
 
 def _read_mask_from_grid(roi_grid_path: Path, spec: SetupGridSpec) -> np.ndarray:
     with rasterio.open(roi_grid_path) as ds:
-        arr = ds.read(1)
+        arr = ds.read(1, masked=True).filled(0)
         if int(ds.height) != spec.rows or int(ds.width) != spec.cols:
             raise ValueError(
                 f"ROI grid shape mismatch for {roi_grid_path}: {(ds.height, ds.width)} vs {(spec.rows, spec.cols)}"

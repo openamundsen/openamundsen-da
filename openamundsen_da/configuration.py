@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from openamundsen_da.planner.validation import planner_input_paths, project_event_rows, reviewed_schedule
+from openamundsen_da.terrain_units import terrain_unit_config
 from openamundsen_da.exceptions import ProjectValidationError
 from openamundsen_da.io.paths import find_project_yaml, find_setup_yaml
 from openamundsen_da.util.station_da import is_station_variable
@@ -41,6 +42,7 @@ _DA_KEYS = {
     "restart",
     "station",
     "subdomain_event_filter",
+    "terrain_units",
     "uncertainty",
     "wet_snow",
     "wet_snow_line",
@@ -316,6 +318,10 @@ def _validate_observation_product(
 def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
     da = _mapping(project.get("data_assimilation"), path="project.data_assimilation", errors=errors)
     _unknown_keys(da, _DA_KEYS, path="project.data_assimilation", errors=errors)
+    try:
+        terrain_unit_config(da)
+    except ValueError as exc:
+        errors.append(str(exc))
     if "subdomain_event_filter" in da:
         errors.append(
             "project.data_assimilation.subdomain_event_filter is no longer supported. "

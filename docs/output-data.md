@@ -67,6 +67,28 @@ Event-analysis fields use the normalized pre-resampling posterior weights.
 Unweighted member traces and extrema describe the materialized member
 collection and are not interchangeable with the weighted analysis.
 
+## Terrain units
+
+When terrain-unit mapping is configured, project preparation writes three
+files below the project directory. In subdomain mode each leaf has its own
+files and unit IDs.
+
+| File | Contents |
+| --- | --- |
+| `results/terrain_units/terrain_units.tif` | Georeferenced integer model grid. Each active cell has one positive unit ID. Zero is NoData outside the active area. |
+| `results/terrain_units/terrain_units.csv` | One row per occupied unit. Join to the raster with `unit_id`. The columns `elevation_min_m`, `elevation_max_m`, `slope_class`, `aspect_sector` and `cell_count` describe the class and its size in model cells. |
+| `results/maps/terrain_units.png` | Map of the occupied units. Its title counts distinct IDs, including IDs shared by disconnected patches. The key shows aspect by hue, elevation by lightness and slope class by saturation. Gray marks the pooled low-slope class. |
+
+The lookup stores slope classes as `lt10`, `10to30` and `ge30`, or `all`
+when slope subdivision is disabled. The aspect sector is a compass direction
+or `all` when directions are pooled. Elevation bounds are in meters and the
+upper bound is exclusive.
+
+To place the terrain map alongside other project maps, add a panel with
+`kind: terrain_units` at the desired row and column in `maps.yml`. The panel
+supports the usual scale bar and station-marker options.
+[Terrain unit configuration]({{ site.baseurl }}{% link guides/configuration.md %}#terrain-units)
+
 ## Particle-weight and stochastic provenance
 
 Every step stores `assim/prior_weights.csv` with `member_id`, `log_weight` and

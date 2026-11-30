@@ -5,6 +5,7 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pytest
 import rasterio
 from rasterio import windows
 from rasterio.transform import from_origin
@@ -124,3 +125,43 @@ def test_window_union_covers_owner_pixels_outside_geometry_window() -> None:
     covered[r0:r1, c0:c1] = True
 
     assert int(np.count_nonzero(owner_mask & (~covered))) == 0
+
+
+@pytest.mark.parametrize("clip_mode", ["window", "roi-symlink"])
+def test_leaf_terrain_units_use_parent_slope_and_independent_ids(tmp_path: Path, clip_mode: str) -> None:
+    setup = tmp_path / "setup"
+    project = setup / "projects" / "project_2022_2023"
+    regions = setup / "env" / "subdomains.gpkg"
+    regions.parent.mkdir(parents=True)
+    (setup / "meteo").mkdir()
+    _write_setup_yaml(setup)
+    _write_project_yaml(project)
+    project_yaml = project / "project_2022_2023.yml"
+    project_yaml.write_text(project_yaml.read_text().replace(
+        "data_assimilation: {}",
+        "data_assimilation:\n  terrain_units: {elevation_band_m: 200, aspect_sectors: 4, slope_classes: true}",
+    ))
+    dem = setup / "grids" / "dem_demo_100.asc"
+    _write_dem(dem)
+    with rasterio.open(dem, "r+") as src:
+        src.write(np.tile(np.array([50, 150, 250, 350], dtype=np.float32), (4, 1)), 1)
+    (setup / "meteo" / "stations.csv").write_text("id,x,y,alt\na,50,250,100\nb,350,250,300\n")
+    gpd.GeoDataFrame(
+        {"id": ["west", "east"]}, geometry=[box(0, 0, 200, 400), box(200, 0, 400, 400)], crs="EPSG:25832",
+    ).to_file(regions)
+    manifest = prepare_subdomains(setup_dir=setup, project_dir=project, regions_path=regions, clip_mode=clip_mode)
+    for sid, lower in [("west", 0), ("east", 200)]:
+        leaf = manifest.subdomains[sid]
+        folder = leaf.project_dir / "results" / "terrain_units"
+        table = pd.read_csv(folder / "terrain_units.csv")
+        assert table.unit_id.tolist() == [1, 2]
+        assert set(table.elevation_min_m) == {lower}
+        assert set(table.slope_class) == {"10to30", "ge30"}
+        assert set(table.aspect_sector) == {"W"}
+        assert table.cell_count.sum() == 8
+        with rasterio.open(folder / "terrain_units.tif") as ids, rasterio.open(leaf.roi_raster_path) as roi:
+            assert ids.shape == roi.shape and ids.transform == roi.transform
+            assert ids.crs == roi.crs and ids.nodata == 0
+            np.testing.assert_array_equal(ids.read(1) > 0, roi.read(1) > 0)
+        assert (leaf.project_dir / "results" / "maps" / "terrain_units.png").is_file()
+    assert not (project / "results" / "terrain_units").exists()

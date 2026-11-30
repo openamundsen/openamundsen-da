@@ -669,3 +669,62 @@ def test_run_project_resumes_failed_matching_manifest(
     assert manifest is not None
     assert manifest["status"] == "success"
     assert manifest["resumed_from_status"] == "failed"
+
+
+def test_terrain_preparation_tracks_membership_inputs_and_outputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    project = _write_public_project(tmp_path)
+    setup = project.parent.parent
+    project_yaml = project / "winter.yml"
+    original = project_yaml.read_text()
+    project_yaml.write_text(original.replace("data_assimilation:\n", (
+        "data_assimilation:\n  terrain_units: {elevation_band_m: 200, aspect_sectors: 4, slope_classes: true}\n"
+    )))
+    with (setup / "alpine.yml").open("a") as file:
+        file.write("crs: EPSG:25832\ntimestep: 3h\n")
+    grids = setup / "grids"
+    grids.mkdir()
+    dem = grids / "dem_alpine_100.tif"
+    roi = np.ones((4, 4), dtype=np.uint8)
+    roi[0, 0] = 0
+    for path, arr, driver in [
+        (dem, np.full((4, 4), 1800, dtype=np.float32), "GTiff"),
+        (grids / "roi_alpine_100.asc", np.where(roi, 1, -9999).astype(np.int16), "AAIGrid"),
+    ]:
+        with rasterio.open(path, "w", driver=driver, dtype=arr.dtype, width=4, height=4, count=1,
+                           transform=from_origin(0, 400, 100, 100), crs="EPSG:25832", nodata=-9999) as src:
+            src.write(arr, 1)
+    monkeypatch.setattr("openamundsen_da.api.prepare_scf_observations", lambda *args, **kwargs: None)
+    prepared = prepare_project(project)
+    manifest = load_manifest(prepared.manifest_path)
+    terrain = [project / name for name in manifest["terrain_units"]]
+    assert all(path.is_file() for path in terrain)
+    with rasterio.open(terrain[0]) as src:
+        assert src.nodata == 0 and src.dtypes[0] == "int32"
+        np.testing.assert_array_equal(src.read(1), roi)
+    assert prepare_project(project).status is WorkflowStatus.REUSED
+
+    # A verified preparation may own files under results before the first run.
+    def stop_at_admission(*args: object) -> None:
+        raise RuntimeError("reached storage admission")
+
+    monkeypatch.setattr("openamundsen_da.pipeline.project.preadmit_project_storage", stop_at_admission)
+    with pytest.raises(RuntimeError, match="reached storage admission"):
+        run_project(project)
+
+    terrain[1].write_text("changed\n")
+    with pytest.raises(ProjectPreparationError, match="outputs differ"):
+        prepare_project(project)
+    prepare_project(project, overwrite=True)
+    with rasterio.open(dem, "r+") as src:
+        src.write(np.full((4, 4), 2050, dtype=np.float32), 1)
+    with pytest.raises(ProjectPreparationError, match="inputs differ"):
+        prepare_project(project)
+    with pytest.raises(ProjectRunError, match="inputs changed"):
+        run_project(project)
+    project_yaml.write_text(original)
+    prepare_project(project, overwrite=True)
+    assert not any(path.exists() for path in terrain)

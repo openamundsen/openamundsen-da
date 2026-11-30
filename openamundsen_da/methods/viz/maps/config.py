@@ -16,6 +16,7 @@ SUPPORTED_PANEL_KINDS = {
     "svf",
     "srf",
     "landcover",
+    "terrain_units",
     "snow_depth",
     "swe",
     "liquid_water_content",

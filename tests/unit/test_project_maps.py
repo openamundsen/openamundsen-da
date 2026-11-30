@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from colorsys import rgb_to_hls
 from concurrent.futures import Future
 import json
 from pathlib import Path
@@ -3118,6 +3119,80 @@ def test_aspect_panel_uses_horizontal_radian_colorbar(tmp_path: Path) -> None:
         assert colorbar_ax.xaxis.majorTicks[0].get_pad() == pytest.approx(1.0)
         assert [text.get_text() for text in colorbar_container.texts] == ["[rad]"]
         assert ax.get_title(loc="left") == "(a) Aspect"
+    finally:
+        plt.close(fig)
+
+
+def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Path) -> None:
+    setup_dir, project_dir = _build_project_fixture(tmp_path)
+    # Terrain-unit maps should also work before the model runs on vector-only setups.
+    (project_dir / "results" / "grids" / "da_output_grids.nc").unlink()
+    grids = setup_dir / "custom_grids"
+    (grids / "lc_demo_100.asc").unlink()
+    (grids / "roi_demo_100.asc").unlink()
+    prepared = project_dir / "results" / "terrain_units"
+    ids = np.array([[1, 2, 3, 4], [5, 0, 0, 4], [3, 5, 0, 0], [2, 0, 0, 1]], dtype=np.int32)
+    _write_grid(prepared / "terrain_units.tif", ids, transform=from_origin(0, 400, 100, 100), nodata=0)
+    (prepared / "terrain_units.csv").write_text(
+        "unit_id,elevation_min_m,elevation_max_m,slope_class,aspect_sector,cell_count\n"
+        "1,2000,2200,lt10,all,2\n"
+        "2,2000,2200,10to30,N,2\n"
+        "3,2000,2200,ge30,N,2\n"
+        "4,2200,2400,ge30,N,2\n"
+        "5,2000,2200,ge30,E,2\n"
+        "6,2000,2200,ge30,S,0\n"
+    )
+    context = load_static_context(project_dir)
+    fig, ax = plt.subplots()
+    try:
+        artifact = render_module._render_static_panel(
+            ax, panel=MapPanelSpec(kind="terrain_units", row=0, col=0, show_station_marker=True),
+            context=context, extent=buffered_extent(context), label=None, defaults=MapDefaults(),
+            figure_horizontal_default=True,
+        )
+        assert ax.get_title(loc="left") == "Terrain units (n = 5)"
+        image = artifact["mappable"]
+        np.testing.assert_array_equal(np.ma.getmaskarray(image.get_array()), ids == 0)
+        np.testing.assert_array_equal(image.get_array().compressed(), ids[ids != 0] - 1)
+        gray, moderate, steep, high, east = [rgb_to_hls(*color) for color in image.cmap.colors]
+        assert gray[2] == 0
+        assert moderate[0] == pytest.approx(steep[0]) and moderate[2] < steep[2]
+        assert steep[0] == pytest.approx(high[0]) and steep[1] < high[1]
+        assert east[0] != pytest.approx(steep[0])
+        key = ax.child_axes[0]
+        assert {text.get_text() for text in key.texts} >= {"N", "E", "<10°", "2000–2200", "2200–2400"}
+        assert [patch.get_facecolor() for patch in key.patches] == [to_rgba(color) for color in image.cmap.colors]
+    finally:
+        plt.close(fig)
+
+    output = runner_module.render_prepared_terrain_map(project_dir)
+    assert output == project_dir / "results" / "maps" / "terrain_units.png"
+    prepared_png = output.read_bytes()
+    assert render_project_maps(project_dir=project_dir, names={"terrain_units"}) == [output]
+    assert output.read_bytes() == prepared_png
+    assert not (grids / "roi_demo_100.asc").exists()
+
+    _write_roi_vector(setup_dir / "env" / "roi.gpkg", bounds=(0.0, 0.0, 200.0, 300.0))
+    runner_module.render_prepared_terrain_map(project_dir)
+    assert output.read_bytes() != prepared_png
+    np.testing.assert_allclose(load_static_context(project_dir).roi_gdf.total_bounds, [0, 0, 200, 300])
+
+
+def test_terrain_unit_map_without_slope_subdivision_labels_level_cells(tmp_path: Path) -> None:
+    _, project_dir = _build_project_fixture(tmp_path)
+    prepared = project_dir / "results" / "terrain_units"
+    _write_grid(prepared / "terrain_units.tif", np.ones((4, 4), dtype=np.int32),
+                transform=from_origin(0, 400, 100, 100), nodata=0)
+    (prepared / "terrain_units.csv").write_text(
+        "unit_id,elevation_min_m,elevation_max_m,slope_class,aspect_sector,cell_count\n"
+        "1,2000,2200,all,all,16\n"
+    )
+    fig, ax = plt.subplots()
+    try:
+        image, count = panel_renderers_module.draw_terrain_units(ax, load_static_context(project_dir))
+        assert count == 1
+        assert rgb_to_hls(*image.cmap.colors[0])[2] == 0
+        assert "Flat" in [text.get_text() for text in ax.child_axes[0].texts]
     finally:
         plt.close(fig)
 

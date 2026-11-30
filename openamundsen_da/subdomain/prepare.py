@@ -29,6 +29,7 @@ from openamundsen_da.io.paths import (
     find_setup_yaml,
 )
 from openamundsen_da.subdomain.manifest import SubdomainManifest, SubdomainMeta, WindowSpec
+from openamundsen_da.terrain_units import prepare_terrain_units, terrain_attributes, terrain_unit_config
 from openamundsen_da.subdomain.status import record_stage
 from openamundsen_da.util.yaml_utils import read_yaml_mapping
 from openamundsen_da.util.roi_grid import ensure_setup_roi_grid, load_setup_roi_mask
@@ -935,6 +936,9 @@ def prepare_subdomains(
             "Ensure regions fully cover the setup ROI."
         )
 
+    terrain_config = terrain_unit_config(project_cfg.get("data_assimilation") or {})
+    terrain = terrain_attributes(roi_spec) if terrain_config else None
+    terrain_outputs: list[Path] = []
     for entry in entries:
         clean_id = str(entry["clean_id"])
         label = str(entry["label"])
@@ -1043,6 +1047,14 @@ def prepare_subdomains(
                 project_yaml=sub_project_yaml,
             )
 
+        if terrain_config is not None and terrain is not None:
+            leaf_terrain = terrain
+            if clip_mode == "window":
+                leaf_terrain = tuple(array[win.toslices()] for array in terrain)
+            terrain_outputs.extend(prepare_terrain_units(
+                sub_setup_dir, project_out, terrain_config, attributes=leaf_terrain,
+            ))
+
         manifest.subdomains[clean_id] = SubdomainMeta(
             id=clean_id,
             label=label,
@@ -1082,7 +1094,7 @@ def prepare_subdomains(
         logger.info("Wrote observation support table -> {}", support_path)
 
     manifest_path = subdomain_root / "subdomain_manifest.json"
-    record_stage(manifest, "prepare", "completed", outputs=(manifest_path,))
+    record_stage(manifest, "prepare", "completed", outputs=(manifest_path, *terrain_outputs))
     manifest.save(manifest_path)
     logger.info("Wrote manifest -> {}", manifest_path)
     return manifest

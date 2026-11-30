@@ -82,6 +82,7 @@ _ONE_COLUMN_RASTER_PANEL_SCALE = 1.20
 _ONE_COLUMN_RASTER_PANEL_KINDS = frozenset(
     {
         "hillshade",
+        "terrain_units",
         *_CLASSIFIED_PANEL_KINDS,
         *_CONTINUOUS_COLORBAR_PANEL_KINDS,
     }

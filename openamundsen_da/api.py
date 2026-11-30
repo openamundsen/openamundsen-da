@@ -44,6 +44,12 @@ from openamundsen_da.pipeline.project_skeleton import create_project_skeleton
 from openamundsen_da.pipeline.rendering import render_required_project_outputs
 from openamundsen_da.planner.validation import reviewed_schedule
 from openamundsen_da.results import CleanupResult, PreparationResult, RenderResult, RunResult, WorkflowStatus
+from openamundsen_da.terrain_units import (
+    prepare_terrain_units,
+    terrain_input_inventory,
+    terrain_unit_config,
+    terrain_unit_paths,
+)
 from openamundsen_da.util.perf_monitor import PerfMonitorConfig, capture_perf_snapshot
 from openamundsen_da.util.retention import validate_retained_consumers
 
@@ -69,6 +75,8 @@ def _preparation_inputs(config: ProjectConfiguration) -> tuple[list[dict], str]:
             if section.get("dir") and section_name == "stations":
                 files.extend(recursive_files(_setup_path(config, section["dir"])))
     inventory = file_inventory(root=config.setup_dir, files=files)
+    if "terrain_units" in config.project["data_assimilation"]:
+        inventory.extend(terrain_input_inventory(config.setup_dir))
     return inventory, inventory_digest(inventory)
 
 
@@ -179,6 +187,14 @@ def prepare_project(project_dir: str | Path, *, overwrite: bool = False) -> Prep
             shutil.rmtree(config.project_dir / "steps")
         create_project_skeleton(config.setup_dir, config.project_dir, overwrite=overwrite)
         da = config.project["data_assimilation"]
+        terrain_config = terrain_unit_config(da)
+        terrain_outputs = ()
+        if terrain_config is not None:
+            terrain_outputs = prepare_terrain_units(config.setup_dir, config.project_dir, terrain_config)
+            manifest["terrain_units"] = [path.relative_to(config.project_dir).as_posix() for path in terrain_outputs]
+        elif overwrite and existing and existing.get("terrain_units"):
+            for path in (*terrain_unit_paths(config.project_dir), config.project_dir / "results/maps/terrain_units.png"):
+                path.unlink(missing_ok=True)
         events = da["assimilation_events"]
         variables = {str(event["variable"]).lower() for event in events}
         obs = config.project["obs"]
@@ -204,7 +220,9 @@ def prepare_project(project_dir: str | Path, *, overwrite: bool = False) -> Prep
             for step in step_dirs
             for path in sorted((step / "obs").glob("*.csv"))
         )
-        output_inventory = file_inventory(root=config.setup_dir, files=_preparation_output_files(config))
+        output_inventory = file_inventory(
+            root=config.setup_dir, files=[*_preparation_output_files(config), *terrain_outputs],
+        )
         manifest.update(
             {
                 "status": "success",
@@ -414,10 +432,11 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
         raise ProjectRunError(f"A completed preparation manifest is required: {preparation_path}")
 
     da = config.project["data_assimilation"]
-    if "reviewed_events" in preparation or reviewed_schedule(da):
+    reviewed = "reviewed_events" in preparation or reviewed_schedule(da)
+    if reviewed or "terrain_units" in da or "terrain_units" in preparation:
         _, current_digest = _preparation_inputs(config)
         if (preparation.get("input_digest") != current_digest
-                or preparation.get("reviewed_events") != da["assimilation_events"]):
+                or (reviewed and preparation.get("reviewed_events") != da["assimilation_events"])):
             raise ProjectRunError(
                 "Reviewed schedule or preparation inputs changed; prepare the project again with overwrite enabled"
             )
@@ -445,7 +464,11 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
             )
     else:
         results_dir = config.project_dir / "results"
-        unmanaged = [path for path in recursive_files(results_dir) if path.name != "run_manifest.json"]
+        prepared_results = {config.setup_dir / entry["path"] for entry in preparation["outputs"]}
+        unmanaged = [
+            path for path in recursive_files(results_dir)
+            if path.name != "run_manifest.json" and path not in prepared_results
+        ]
         if unmanaged:
             raise ProjectRunError(
                 f"Results exist without a project run manifest: {unmanaged[0]}; move or clean unmanaged outputs first"

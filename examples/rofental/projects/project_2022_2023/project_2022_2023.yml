@@ -29,6 +29,11 @@ obs:
       exclude: [200, 210]
 
 data_assimilation:
+  # Uncomment these four lines to map the Rofental terrain units during preparation.
+  # terrain_units:
+  #   elevation_band_m: 200
+  #   aspect_sectors: 4
+  #   slope_classes: true
   prior_forcing:
     ensemble_size: 30
     random_seed: 1415935400

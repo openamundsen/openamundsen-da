@@ -68,6 +68,7 @@ from openamundsen_da.methods.viz.maps.layout import (
     axis_height_inches,
     axis_width_inches,
     buffered_extent,
+    draw_axes_title,
     draw_map_grid_overlay,
     extract_unit_title,
     horizontal_legend_gap_axes,
@@ -152,6 +153,7 @@ from openamundsen_da.methods.viz.wet_snow_fields import (
     elevation_band_fraction_map as _elevation_band_fraction_map,
     wet_snow_line_from_fraction as _wet_snow_line_from_fraction,
 )
+from openamundsen_da.methods.viz.maps.terrain_units import draw_terrain_units
 from openamundsen_da.util.landcover_mask import resolve_landcover_mask
 from openamundsen_da.util.roi_grid import ensure_setup_roi_vector
 from openamundsen_da.methods.wet_snow.classify import CLASSIFICATION_METHOD_AMOUNT, load_wet_snow_classification_config
@@ -272,6 +274,8 @@ def field_array(context: StaticContext, field: str) -> np.ndarray:
     if token == "dem":
         return context.dem
     if token == "landcover":
+        if context.landcover is None:
+            raise FileNotFoundError(f"Static field 'landcover' is not available for setup {context.setup_dir}")
         return context.landcover
     if token == "svf":
         if context.svf is None:
@@ -656,7 +660,7 @@ def classified_display_labels(
     observation_loader: Callable[..., ObservationScene] = load_observation_scene,
 ) -> list[str]:
     if panel.kind == "landcover":
-        masked_landcover = np.ma.masked_array(context.landcover, mask=~context.roi_mask)
+        masked_landcover = np.ma.masked_array(field_array(context, "landcover"), mask=~context.roi_mask)
         present_codes = {int(value) for value in masked_landcover.compressed() if np.isfinite(value)}
         return [
             item.label
@@ -1409,6 +1413,20 @@ def render_static_panel(
     show_stations_name = resolve_panel_toggle(panel.show_stations_name, False)
     show_stations_elev = resolve_panel_toggle(panel.show_stations_elev, False)
     panel_grid_extent = grid_extent(context)
+
+    if panel.kind == "terrain_units":
+        apply_map_axis_style(ax, extent, title=None, show_grid=show_grid, show_y_ticklabels=panel.col == 0)
+        image, count = draw_terrain_units(ax, context)
+        apply_common_overlays(
+            ax, context=context, panel=panel, extent=extent, show_roi=show_roi,
+            show_station_marker=show_station_marker, show_stations_name=show_stations_name,
+            show_stations_elev=show_stations_elev,
+        )
+        title = f"{panel.title or 'Terrain units'} (n = {count})"
+        draw_axes_title(ax, panel_title(label, title))
+        draw_panel_extras(ax, panel=panel, defaults=defaults, extent=extent, date=panel_date(panel, defaults), resolve_flag=resolve_flag)
+        draw_map_grid_overlay(ax, show_grid=show_grid)
+        return {"mappable": image}
 
     if panel.kind == "hillshade":
         shade = hillshade(context, derived_cache=derived_cache)
