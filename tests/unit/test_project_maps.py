@@ -3158,14 +3158,8 @@ def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Pat
         )
         assert ax.get_title(loc="left") == "Terrain units (n = 5)"
         assert ax.get_xlabel().splitlines() == [
-            "Elevation bands: 200 m", "Slope classes: <10° (aspects pooled), 10–<30°, ≥30°",
+            f"Elevation bands: 200 m · Aspect sectors: {sectors}", "Slope classes: <10° (aspects pooled), 10–<30°, ≥30°",
         ]
-        fig.canvas.draw()
-        renderer = fig.canvas.get_renderer()
-        aspect = next(text for text in ax.texts if text.get_text() == f"Aspect sectors: {sectors}")
-        bounds = aspect.get_window_extent(renderer)
-        assert bounds.x1 == pytest.approx(ax.bbox.x1)
-        assert bounds.y1 == pytest.approx(ax.xaxis.label.get_window_extent(renderer).y1)
         contours = [c for c in ax.collections if isinstance(c, QuadContourSet)]
         assert not contours
         assert list(ax.images) == [artifact["mappable"]]

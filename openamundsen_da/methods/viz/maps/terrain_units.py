@@ -51,14 +51,9 @@ def draw_terrain_units(ax, context: StaticContext) -> tuple[object, int]:
     config = terrain_unit_config(project.get("data_assimilation", {}))
     if config is not None:
         slopes = "<10° (aspects pooled), 10–<30°, ≥30°" if config.slope_classes else "none"
-        footer = ax.set_xlabel(
-            f"Elevation bands: {config.elevation_band_m} m\n"
+        ax.set_xlabel(
+            f"Elevation bands: {config.elevation_band_m} m · Aspect sectors: {' '.join(config.compass_sectors)}\n"
             f"Slope classes: {slopes}",
             fontsize=_COLORBAR_TICK_SIZE, labelpad=3, loc="left", multialignment="left",
-        )
-        ax.annotate(
-            f"Aspect sectors: {' '.join(config.compass_sectors)}",
-            xy=(1, 1), xycoords=("axes fraction", footer),
-            ha="right", va="top", fontsize=_COLORBAR_TICK_SIZE, annotation_clip=False,
         )
     return image, len(unit_ids)
