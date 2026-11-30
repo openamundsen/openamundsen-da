@@ -3143,6 +3143,10 @@ def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Pat
         "6,2000,2200,ge30,S,0\n"
     )
     context = load_static_context(project_dir)
+    from dataclasses import replace
+    from matplotlib.contour import QuadContourSet
+
+    context = replace(context, dem=np.tile([2090., 2150., 2250., 2310.], (4, 1)))
     fig, ax = plt.subplots()
     try:
         artifact = render_module._render_static_panel(
@@ -3151,6 +3155,9 @@ def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Pat
             figure_horizontal_default=True,
         )
         assert ax.get_title(loc="left") == "Terrain units (n = 5)"
+        contours = [c for c in ax.collections if isinstance(c, QuadContourSet)]
+        assert len(contours) == 1
+        np.testing.assert_array_equal(contours[0].levels, [2200])
         image = artifact["mappable"]
         np.testing.assert_array_equal(np.ma.getmaskarray(image.get_array()), ids == 0)
         np.testing.assert_array_equal(image.get_array().compressed(), ids[ids != 0] - 1)
