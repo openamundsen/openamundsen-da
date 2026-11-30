@@ -3141,6 +3141,10 @@ def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Pat
         "5,2000,2200,ge30,E,2\n"
         "6,2000,2200,ge30,S,0\n"
     )
+    project_yaml = project_dir / "project_demo.yml"
+    cfg = _read_yaml_file(project_yaml)
+    cfg["data_assimilation"]["terrain_units"] = {"elevation_band_m": 200, "aspect_sectors": 4, "slope_classes": True}
+    project_yaml.write_text(yaml.safe_dump(cfg))
     context = load_static_context(project_dir)
     from matplotlib.contour import QuadContourSet
 
@@ -3152,6 +3156,9 @@ def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Pat
             figure_horizontal_default=True,
         )
         assert ax.get_title(loc="left") == "Terrain units (n = 5)"
+        assert ax.get_xlabel().splitlines() == [
+            "Elevation bands: 200 m", "Aspect sectors: N, E, S, W", "Slope classes: <10° (aspects pooled), 10–<30°, ≥30°",
+        ]
         contours = [c for c in ax.collections if isinstance(c, QuadContourSet)]
         assert not contours
         assert list(ax.images) == [artifact["mappable"]]

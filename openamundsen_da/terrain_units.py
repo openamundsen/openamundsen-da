@@ -21,6 +21,10 @@ class TerrainUnitConfig:
     aspect_sectors: int
     slope_classes: bool
 
+    @property
+    def compass_sectors(self) -> tuple[str, ...]:
+        return ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[::8 // self.aspect_sectors]
+
 
 def terrain_unit_config(da: dict) -> TerrainUnitConfig | None:
     """Read the optional, fully specified project terrain-unit configuration."""
@@ -89,7 +93,7 @@ def classify_terrain_units(
     )
     unit_grid = np.zeros(roi.shape, dtype=np.int32)
     unit_grid[roi] = inverse.reshape(-1) + 1
-    compass = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[::8 // config.aspect_sectors]
+    compass = config.compass_sectors
     slopes = ("lt10", "10to30", "ge30") if config.slope_classes else ("all",)
     table = pd.DataFrame({
         "unit_id": np.arange(1, len(classes) + 1),

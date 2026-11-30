@@ -11,7 +11,10 @@ from matplotlib.colors import ListedColormap, NoNorm
 
 from openamundsen_da.methods.viz.maps.data import StaticContext
 from openamundsen_da.methods.viz.maps.hillshade import grid_extent
-from openamundsen_da.terrain_units import terrain_unit_paths
+from openamundsen_da.io.paths import find_project_yaml
+from openamundsen_da.methods.viz.maps.theme import _COLORBAR_TICK_SIZE
+from openamundsen_da.terrain_units import terrain_unit_config, terrain_unit_paths
+from openamundsen_da.util.yaml_utils import read_yaml_mapping
 
 
 def _unit_color(unit_id: int) -> tuple[float, float, float]:
@@ -44,4 +47,13 @@ def draw_terrain_units(ax, context: StaticContext) -> tuple[object, int]:
         indices, cmap=cmap, norm=NoNorm(), extent=grid_extent(context),
         origin="upper", interpolation="nearest", alpha=1.0, zorder=5,
     )
+    project = read_yaml_mapping(find_project_yaml(context.project_dir))
+    config = terrain_unit_config(project.get("data_assimilation", {}))
+    if config is not None:
+        slopes = "<10° (aspects pooled), 10–<30°, ≥30°" if config.slope_classes else "none"
+        ax.set_xlabel(
+            f"Elevation bands: {config.elevation_band_m} m\nAspect sectors: {', '.join(config.compass_sectors)}\n"
+            f"Slope classes: {slopes}",
+            fontsize=_COLORBAR_TICK_SIZE, labelpad=3, loc="left", multialignment="left",
+        )
     return image, len(unit_ids)
