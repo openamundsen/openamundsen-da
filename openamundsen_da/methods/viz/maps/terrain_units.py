@@ -42,6 +42,6 @@ def draw_terrain_units(ax, context: StaticContext) -> tuple[object, int]:
     cmap = ListedColormap(colors, name="terrain_units")
     image = ax.imshow(
         indices, cmap=cmap, norm=NoNorm(), extent=grid_extent(context),
-        origin="upper", interpolation="nearest", alpha=0.25, zorder=5,
+        origin="upper", interpolation="nearest", alpha=1.0, zorder=5,
     )
     return image, len(unit_ids)

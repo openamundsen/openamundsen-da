@@ -1417,7 +1417,7 @@ def render_static_panel(
     if panel.kind == "terrain_units":
         apply_map_axis_style(ax, extent, title=None, show_grid=show_grid, show_y_ticklabels=panel.col == 0)
         shade_dem = context.hillshade_dem if context.hillshade_dem is not None else context.dem
-        show_shade = resolve_flag(panel.show_hillshade, defaults, "show_hillshade", True) and min(shade_dem.shape) >= 2
+        show_shade = resolve_flag(panel.show_hillshade, defaults, "show_hillshade", False) and min(shade_dem.shape) >= 2
         if show_shade:
             mode = resolve_hillshade_extent(panel, defaults, builtin="full")
             source = hillshade_underlay if mode == "roi" else hillshade

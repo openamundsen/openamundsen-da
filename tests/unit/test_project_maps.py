@@ -3154,9 +3154,8 @@ def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Pat
         assert ax.get_title(loc="left") == "Terrain units (n = 5)"
         contours = [c for c in ax.collections if isinstance(c, QuadContourSet)]
         assert not contours
-        assert ax.images[0].get_cmap().name == "Greys_r"
-        assert ax.images[0].get_zorder() < artifact["mappable"].get_zorder()
-        assert artifact["mappable"].get_alpha() == 0.25
+        assert list(ax.images) == [artifact["mappable"]]
+        assert artifact["mappable"].get_alpha() == 1.0
         image = artifact["mappable"]
         np.testing.assert_array_equal(np.ma.getmaskarray(image.get_array()), ids == 0)
         np.testing.assert_array_equal(image.get_array().compressed(), ids[ids != 0] - 1)
