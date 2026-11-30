@@ -77,7 +77,7 @@ files and unit IDs.
 | --- | --- |
 | `results/terrain_units/terrain_units.tif` | Georeferenced integer model grid. Each active cell has one positive unit ID. Zero is NoData outside the active area. |
 | `results/terrain_units/terrain_units.csv` | One row per occupied unit. Join to the raster with `unit_id`. The columns `elevation_min_m`, `elevation_max_m`, `slope_class`, `aspect_sector` and `cell_count` describe the class and its size in model cells. |
-| `results/maps/terrain_units.png` | Map of the occupied units. Its title counts distinct IDs, including IDs shared by disconnected patches. Thin contours mark the elevation-band boundaries from the terrain classification. The key shows aspect by hue, elevation by lightness and slope class by saturation. Gray marks the pooled low-slope class. |
+| `results/maps/terrain_units.png` | Map of the occupied units. Its title counts distinct IDs, including IDs shared by disconnected patches. A DEM hillshade beneath the terrain-unit colors shows the relief. The key shows aspect by hue, elevation by lightness and slope class by saturation. Gray marks the pooled low-slope class. |
 
 The lookup stores slope classes as `lt10`, `10to30` and `ge30`, or `all`
 when slope subdivision is disabled. The aspect sector is a compass direction

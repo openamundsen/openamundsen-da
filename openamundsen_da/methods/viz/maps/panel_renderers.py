@@ -1416,7 +1416,17 @@ def render_static_panel(
 
     if panel.kind == "terrain_units":
         apply_map_axis_style(ax, extent, title=None, show_grid=show_grid, show_y_ticklabels=panel.col == 0)
+        shade_dem = context.hillshade_dem if context.hillshade_dem is not None else context.dem
+        show_shade = resolve_flag(panel.show_hillshade, defaults, "show_hillshade", True) and min(shade_dem.shape) >= 2
+        if show_shade:
+            mode = resolve_hillshade_extent(panel, defaults, builtin="full")
+            source = hillshade_underlay if mode == "roi" else hillshade
+            ax.imshow(source(context, derived_cache=derived_cache), cmap="Greys_r",
+                      extent=hillshade_extent(context), origin="upper", interpolation=_HILLSHADE_INTERPOLATION,
+                      vmin=0, vmax=1, zorder=0)
         image, count = draw_terrain_units(ax, context)
+        if show_shade:
+            image.set_alpha(0.70)
         apply_common_overlays(
             ax, context=context, panel=panel, extent=extent, show_roi=show_roi,
             show_station_marker=show_station_marker, show_stations_name=show_stations_name,

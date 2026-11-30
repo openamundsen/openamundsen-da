@@ -102,14 +102,5 @@ def draw_terrain_units(ax, context: StaticContext) -> tuple[object, int]:
         indices, cmap=cmap, norm=NoNorm(), extent=grid_extent(context),
         origin="upper", interpolation="nearest", zorder=5,
     )
-    # Use the model DEM and the actual classification edges on this map.
-    dem = np.ma.masked_invalid(np.ma.array(context.dem, mask=np.ma.getmaskarray(raster)))
-    edges = np.union1d(classes.elevation_min_m, classes.elevation_max_m)
-    if min(dem.shape) >= 2 and dem.count():
-        levels = edges[(edges > dem.min()) & (edges < dem.max())]
-        if levels.size:
-            ax.contour(dem, levels=levels, origin="upper", extent=grid_extent(context),
-                       colors="#242424", linewidths=0.36, alpha=0.82, linestyles="solid",
-                       corner_mask=False, zorder=6)
     _draw_class_key(ax, classes, colors)
     return image, len(unit_ids)
