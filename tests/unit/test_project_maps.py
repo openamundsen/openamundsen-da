@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from colorsys import rgb_to_hls
 from concurrent.futures import Future
 import json
 from pathlib import Path
@@ -3161,11 +3160,8 @@ def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Pat
         image = artifact["mappable"]
         np.testing.assert_array_equal(np.ma.getmaskarray(image.get_array()), ids == 0)
         np.testing.assert_array_equal(image.get_array().compressed(), ids[ids != 0] - 1)
-        gray, moderate, steep, high, east = [rgb_to_hls(*color) for color in image.cmap.colors]
-        assert gray[2] == 0
-        assert moderate[0] == pytest.approx(steep[0]) and moderate[2] < steep[2]
-        assert steep[0] == pytest.approx(high[0]) and steep[1] < high[1]
-        assert east[0] != pytest.approx(steep[0])
+        assert len(set(image.cmap.colors)) == 5
+        assert image.cmap.colors[0] == image.cmap(image.get_array()[3, 3])[:3]
         key = ax.child_axes[0]
         assert {text.get_text() for text in key.texts} >= {"N", "E", "<10°", "2000–2200", "2200–2400"}
         assert [patch.get_facecolor() for patch in key.patches] == [to_rgba(color) for color in image.cmap.colors]
@@ -3198,7 +3194,7 @@ def test_terrain_unit_map_without_slope_subdivision_labels_level_cells(tmp_path:
     try:
         image, count = panel_renderers_module.draw_terrain_units(ax, load_static_context(project_dir))
         assert count == 1
-        assert rgb_to_hls(*image.cmap.colors[0])[2] == 0
+        assert len(image.cmap.colors) == 1
         assert "Flat" in [text.get_text() for text in ax.child_axes[0].texts]
     finally:
         plt.close(fig)

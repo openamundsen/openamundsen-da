@@ -17,12 +17,14 @@ from openamundsen_da.methods.viz.maps.theme import _COLORBAR_TICK_SIZE
 from openamundsen_da.terrain_units import terrain_unit_paths
 
 
-# Clockwise compass order. Each cardinal direction keeps its hue in both schemes.
-_ASPECT_HUES = {
-    "N": 0.60, "NE": 0.50, "E": 0.095, "SE": 0.015,
-    "S": 0.87, "SW": 0.27, "W": 0.43, "NW": 0.71,
-}
-_SLOPE_SATURATIONS = {"lt10": 0.0, "10to30": 0.33, "ge30": 0.78, "all": 0.70}
+_COMPASS_ORDER = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+
+def _unit_color(unit_id: int) -> tuple[float, float, float]:
+    """Space successive ID hues by the golden angle and vary tone reproducibly."""
+    hue = (unit_id * 0.3819660112501051) % 1
+    rng = np.random.default_rng(unit_id)
+    return hls_to_rgb(hue, rng.uniform(0.37, 0.70), rng.uniform(0.60, 0.88))
 
 
 def _draw_class_key(ax, classes: pd.DataFrame, colors: list[tuple[float, float, float]]) -> None:
@@ -32,7 +34,7 @@ def _draw_class_key(ax, classes: pd.DataFrame, colors: list[tuple[float, float, 
     if sampled:
         bands = [bands[index] for index in np.linspace(0, len(bands) - 1, 32, dtype=int)]
     present_aspects = set(classes.aspect_sector)
-    aspects = [name for name in ("all", *_ASPECT_HUES) if name in present_aspects]
+    aspects = [name for name in ("all", *_COMPASS_ORDER) if name in present_aspects]
     split_slopes = set(classes.slope_class) != {"all"}
     row_height_in = 1.35 * _COLORBAR_TICK_SIZE / 72
     footer = "Slope   Left 10–<30°   Right ≥30°" if split_slopes and aspects != ["all"] else ""
@@ -88,13 +90,7 @@ def draw_terrain_units(ax, context: StaticContext) -> tuple[object, int]:
     if missing:
         raise ValueError(f"Terrain-unit lookup lacks raster IDs {sorted(missing)}: {lookup_path}")
     classes = lookup.loc[unit_ids]
-    low, high = classes.elevation_min_m.min(), classes.elevation_min_m.max()
-    colors = []
-    for unit in classes.itertuples():
-        fraction = (unit.elevation_min_m - low) / (high - low) if high > low else 0.5
-        hue = 0.0 if unit.aspect_sector == "all" else _ASPECT_HUES[unit.aspect_sector]
-        saturation = 0.0 if unit.aspect_sector == "all" else _SLOPE_SATURATIONS[unit.slope_class]
-        colors.append(hls_to_rgb(hue, 0.28 + 0.52 * fraction, saturation))
+    colors = [_unit_color(int(unit_id)) for unit_id in unit_ids]
     indices = np.ma.masked_all(raster.shape, dtype=np.int32)
     indices[~np.ma.getmaskarray(raster)] = inverse
     cmap = ListedColormap(colors, name="terrain_units")
