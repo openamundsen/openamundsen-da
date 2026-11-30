@@ -1425,8 +1425,6 @@ def render_static_panel(
                       extent=hillshade_extent(context), origin="upper", interpolation=_HILLSHADE_INTERPOLATION,
                       vmin=0, vmax=1, zorder=0)
         image, count = draw_terrain_units(ax, context)
-        if show_shade:
-            image.set_alpha(0.86)
         apply_common_overlays(
             ax, context=context, panel=panel, extent=extent, show_roi=show_roi,
             show_station_marker=show_station_marker, show_stations_name=show_stations_name,

@@ -1,4 +1,4 @@
-"""Display the prepared cell-to-unit mapping and its terrain-class color key."""
+"""Display the prepared cell-to-unit mapping."""
 
 from __future__ import annotations
 
@@ -8,16 +8,10 @@ import numpy as np
 import pandas as pd
 import rasterio
 from matplotlib.colors import ListedColormap, NoNorm
-from matplotlib.patches import Rectangle
 
 from openamundsen_da.methods.viz.maps.data import StaticContext
 from openamundsen_da.methods.viz.maps.hillshade import grid_extent
-from openamundsen_da.methods.viz.maps.layout import axis_height_inches, register_child_axes
-from openamundsen_da.methods.viz.maps.theme import _COLORBAR_TICK_SIZE
 from openamundsen_da.terrain_units import terrain_unit_paths
-
-
-_COMPASS_ORDER = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
 
 def _unit_color(unit_id: int) -> tuple[float, float, float]:
@@ -27,55 +21,8 @@ def _unit_color(unit_id: int) -> tuple[float, float, float]:
     return hls_to_rgb(hue, rng.uniform(0.37, 0.70), rng.uniform(0.60, 0.88))
 
 
-def _draw_class_key(ax, classes: pd.DataFrame, colors: list[tuple[float, float, float]]) -> None:
-    bands = sorted(set(zip(classes.elevation_min_m, classes.elevation_max_m)), reverse=True)
-    # A project may use metre-wide bands. Show representative rows at paper size.
-    sampled = len(bands) > 32
-    if sampled:
-        bands = [bands[index] for index in np.linspace(0, len(bands) - 1, 32, dtype=int)]
-    present_aspects = set(classes.aspect_sector)
-    aspects = [name for name in ("all", *_COMPASS_ORDER) if name in present_aspects]
-    split_slopes = set(classes.slope_class) != {"all"}
-    row_height_in = 1.35 * _COLORBAR_TICK_SIZE / 72
-    footer = "Slope   Left 10–<30°   Right ≥30°" if split_slopes and aspects != ["all"] else ""
-    rows = len(bands) + 1 + bool(footer) + sampled
-    height = rows * row_height_in / axis_height_inches(ax)
-    gap = 0.18 / axis_height_inches(ax)
-    key = ax.inset_axes([0.0, -gap - height, 1.0, height])
-    register_child_axes(ax, key)
-    key.set_axis_off()
-    # Use the left portion for metre intervals, the remainder for aspect columns.
-    left = 0.34
-    col_width = (1 - left) / len(aspects)
-    key.set(xlim=(0, 1), ylim=(rows, 0))
-    text_style = {"va": "center", "fontsize": _COLORBAR_TICK_SIZE}
-    key.text(0, 0.5, "Elevation (m)", **text_style)
-    pooled_label = "<10°" if split_slopes else "Flat"
-    for index, aspect in enumerate(aspects):
-        key.text(left + (index + 0.5) * col_width, 0.5, pooled_label if aspect == "all" else aspect,
-                 ha="center", **text_style)
-    for index, (bottom, top) in enumerate(bands, start=1):
-        key.text(0, index + 0.5, f"{bottom:g}–{top:g}", **text_style)
-
-    for unit, color in zip(classes.itertuples(), colors):
-        band = (unit.elevation_min_m, unit.elevation_max_m)
-        if band not in bands:
-            continue
-        width = col_width * 0.90
-        pos = left + (aspects.index(unit.aspect_sector) + 0.05) * col_width
-        if unit.slope_class in {"10to30", "ge30"}:
-            width /= 2
-            if unit.slope_class == "ge30":
-                pos += width
-        key.add_patch(Rectangle((pos, bands.index(band) + 1.08), width, 0.84, color=color, linewidth=0))
-    if footer:
-        key.text(0, len(bands) + 1.55, footer, **text_style)
-    if sampled:
-        key.text(0, rows - 0.45, "Selected elevation bands shown", **text_style)
-
-
 def draw_terrain_units(ax, context: StaticContext) -> tuple[object, int]:
-    """Draw IDs from the prepared GeoTIFF, using its class lookup for the color key."""
+    """Draw IDs from the prepared GeoTIFF, checking IDs against the class lookup."""
     raster_path, lookup_path = terrain_unit_paths(context.project_dir)
     with rasterio.open(raster_path) as src:
         if (src.shape != context.roi_mask.shape or src.transform != context.spec.transform
@@ -89,14 +36,12 @@ def draw_terrain_units(ax, context: StaticContext) -> tuple[object, int]:
     missing = set(unit_ids) - set(lookup.index)
     if missing:
         raise ValueError(f"Terrain-unit lookup lacks raster IDs {sorted(missing)}: {lookup_path}")
-    classes = lookup.loc[unit_ids]
     colors = [_unit_color(int(unit_id)) for unit_id in unit_ids]
     indices = np.ma.masked_all(raster.shape, dtype=np.int32)
     indices[~np.ma.getmaskarray(raster)] = inverse
     cmap = ListedColormap(colors, name="terrain_units")
     image = ax.imshow(
         indices, cmap=cmap, norm=NoNorm(), extent=grid_extent(context),
-        origin="upper", interpolation="nearest", zorder=5,
+        origin="upper", interpolation="nearest", alpha=0.25, zorder=5,
     )
-    _draw_class_key(ax, classes, colors)
     return image, len(unit_ids)

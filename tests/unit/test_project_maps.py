@@ -3156,15 +3156,13 @@ def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Pat
         assert not contours
         assert ax.images[0].get_cmap().name == "Greys_r"
         assert ax.images[0].get_zorder() < artifact["mappable"].get_zorder()
-        assert 0 < artifact["mappable"].get_alpha() < 1
+        assert artifact["mappable"].get_alpha() == 0.25
         image = artifact["mappable"]
         np.testing.assert_array_equal(np.ma.getmaskarray(image.get_array()), ids == 0)
         np.testing.assert_array_equal(image.get_array().compressed(), ids[ids != 0] - 1)
         assert len(set(image.cmap.colors)) == 5
         assert image.cmap.colors[0] == image.cmap(image.get_array()[3, 3])[:3]
-        key = ax.child_axes[0]
-        assert {text.get_text() for text in key.texts} >= {"N", "E", "<10°", "2000–2200", "2200–2400"}
-        assert [patch.get_facecolor() for patch in key.patches] == [to_rgba(color) for color in image.cmap.colors]
+        assert not ax.child_axes
     finally:
         plt.close(fig)
 
@@ -3181,7 +3179,7 @@ def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Pat
     np.testing.assert_allclose(load_static_context(project_dir).roi_gdf.total_bounds, [0, 0, 200, 300])
 
 
-def test_terrain_unit_map_without_slope_subdivision_labels_level_cells(tmp_path: Path) -> None:
+def test_terrain_unit_map_without_slope_subdivision(tmp_path: Path) -> None:
     _, project_dir = _build_project_fixture(tmp_path)
     prepared = project_dir / "results" / "terrain_units"
     _write_grid(prepared / "terrain_units.tif", np.ones((4, 4), dtype=np.int32),
@@ -3195,7 +3193,7 @@ def test_terrain_unit_map_without_slope_subdivision_labels_level_cells(tmp_path:
         image, count = panel_renderers_module.draw_terrain_units(ax, load_static_context(project_dir))
         assert count == 1
         assert len(image.cmap.colors) == 1
-        assert "Flat" in [text.get_text() for text in ax.child_axes[0].texts]
+        assert not ax.child_axes
     finally:
         plt.close(fig)
 
