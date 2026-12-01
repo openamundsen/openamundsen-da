@@ -16,6 +16,7 @@ This repository documents the software interface and operational workflow.
 
 - [Installation](https://doc-da.openamundsen.org/installation.html)
 - [Observation Planner](docs/guides/observation-planner.md)
+- [Terrain-unit particle filtering](docs/guides/configuration.md#terrain-units)
 - [Input data](https://doc-da.openamundsen.org/guides/observations.html)
 - [Configuration](https://doc-da.openamundsen.org/guides/configuration.html)
 - [Running the model](https://doc-da.openamundsen.org/running.html)

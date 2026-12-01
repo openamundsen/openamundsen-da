@@ -33,6 +33,14 @@ The most important locations are:
 - `results/misc/`
 - `results/grids/da_output_grids.nc`
 
+### Projects using the semi-distributed filter
+
+Each assimilation step writes `assim/terrain_evidence.csv` with observation acceptance and the reason for each terrain unit. The companion `terrain_analysis.csv` records incoming weights, the local posterior, ESS, the immediate parent of each child and the weights for the next window. A unit with insufficient coverage carries its incoming weights and keeps its member IDs.
+
+The weights overview shows a member-by-unit heatmap per event. Each dot in the ESS timeline represents one terrain unit. Station bands use the incoming weights of the unit containing the model output point. Snow-cover and wet-snow probability maps apply the corresponding prior or posterior weights at each cell. Each step’s `plots/forcing/terrain_forcing_prior.png` shows the corrections applied after meteorological interpolation.
+
+ROI scalar ensemble panels and fraction envelopes require a single weight for each whole-domain member. The semi-distributed renderer omits those panels and tables. Use terrain-unit satellite diagnostics and the spatial probability maps for local comparisons.
+
 ## 1. Read the log first
 
 Before interpreting plots, confirm that the run actually completed cleanly by checking the

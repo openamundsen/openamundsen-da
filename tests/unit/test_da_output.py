@@ -662,3 +662,25 @@ def test_output_retention_mode_rejects_unknown_value(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="must be 'compact' or 'full'"):
         output_retention_mode(project_dir)
+
+
+def test_terrain_grid_weights_follow_coordinates_in_prior_and_analysis(tmp_path):
+    import pandas as pd
+
+    day = "2023-04-26"
+    zeros = np.zeros((1, 2, 2))
+    _write_step_member_ncs(tmp_path, zeros, [zeros, np.full_like(zeros, 10)], day)
+    # Raster rows run north to south; the NetCDF fixture stores south first.
+    north = xr.DataArray([[1., 1.], [0., 0.]], dims=("y", "x"), coords={"y": [1, 0], "x": [0, 1]})
+    prior = {"member_001": north, "member_002": 1. - north}
+    posterior = {"member_001": 1. - north, "member_002": north}
+    roots = tmp_path / "ensembles" / "prior"
+    dataset = da_output_mod._build_da_output_dataset(
+        open_loop_nc=roots / "open_loop/results/output_grids.nc",
+        member_ncs=sorted(roots.glob("member_*/results/output_grids.nc")),
+        analysis_weights={pd.Timestamp(day): posterior}, propagation_weights=prior, write_analysis_fields=True,
+    )
+    np.testing.assert_allclose(dataset.ens_mean_snowdepth_daily, [[[10., 10.], [0., 0.]]])
+    np.testing.assert_allclose(dataset.analysis_mean_snowdepth_daily, [[[0., 0.], [10., 10.]]])
+    np.testing.assert_allclose(dataset.ens_min_snowdepth_daily, 0)
+    np.testing.assert_allclose(dataset.ens_max_snowdepth_daily, 10)

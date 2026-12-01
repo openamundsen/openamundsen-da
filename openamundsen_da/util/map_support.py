@@ -13,6 +13,10 @@ from openamundsen_da.io.paths import project_map_support_path
 from openamundsen_da.util.atomic import durable_replace
 
 
+WET_SNOW_MODEL_CODES = (110, 125)
+_WET_SNOW_FLAG_MEANINGS = "wet dry_or_snow_free"
+
+
 def write_map_support(
     project_dir: str | Path,
     *,
@@ -70,6 +74,9 @@ def write_map_support(
                     fill_value=np.nan,
                 )
                 variable.units = "1"
+                if name == "wet_snow_open_loop":
+                    variable.flag_values = np.asarray(WET_SNOW_MODEL_CODES, dtype="float32")
+                    variable.flag_meanings = _WET_SNOW_FLAG_MEANINGS
                 variable[:] = np.stack([np.asarray(array, dtype=np.float32) for array in arrays])
         _validate_map_support_path(
             tmp,
@@ -176,7 +183,15 @@ def _validate_map_support_path(
             finite = np.isfinite(values)
             if not np.any(finite):
                 raise ValueError(f"Map-support field contains no finite values: {field} in {path}")
-            if np.any(values[finite] < 0.0) or np.any(values[finite] > 1.0):
+            if field == "wet_snow_open_loop":
+                if (
+                    not np.array_equal(getattr(variable, "flag_values", None), WET_SNOW_MODEL_CODES)
+                    or getattr(variable, "flag_meanings", None) != _WET_SNOW_FLAG_MEANINGS
+                ):
+                    raise ValueError(f"Invalid wet-snow model flag metadata: {path}")
+                if not np.isin(values[finite], WET_SNOW_MODEL_CODES).all():
+                    raise ValueError(f"Unknown wet-snow model class in {field}: {path}")
+            elif np.any(values[finite] < 0.0) or np.any(values[finite] > 1.0):
                 raise ValueError(f"Map-support values outside [0, 1] for {field} in {path}")
             if roi_mask is not None and np.any(finite[:, ~np.asarray(roi_mask, dtype=bool)]):
                 raise ValueError(f"Map-support contains finite values outside the ROI for {field} in {path}")
@@ -192,4 +207,4 @@ def _validate_map_support_path(
     return path
 
 
-__all__ = ["load_map_support_field", "validate_map_support", "write_map_support"]
+__all__ = ["WET_SNOW_MODEL_CODES", "load_map_support_field", "validate_map_support", "write_map_support"]

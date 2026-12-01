@@ -11,7 +11,8 @@ import pandas as pd
 from loguru import logger
 
 from openamundsen_da.core.env import _read_yaml_file
-from openamundsen_da.io.paths import find_project_yaml, list_steps_sorted, read_step_config
+from openamundsen_da.io.paths import find_project_yaml, list_member_dirs, list_steps_sorted, read_step_config
+from openamundsen_da.util.terrain_weights import uses_terrain_weights, unit_weight_table
 from openamundsen_da.methods.pf.weights import load_prior_weights
 from openamundsen_da.methods.viz.fraction_series import (
     load_named_member_series,
@@ -571,6 +572,37 @@ def _aligned_posterior(
     return tuple(values), tuple(weights)
 
 
+def _station_units(setup_dir, project_dir):
+    from openamundsen_da.methods.pf.assimilate_station import station_terrain_units
+    from openamundsen_da.terrain_units import read_terrain_unit_grid
+
+    return station_terrain_units(setup_dir, project_dir, read_terrain_unit_grid(project_dir))
+
+
+def _unit_fraction_cases(ctx, events_by_var, first_dates, local):
+    """Score only accepted terrain fractions on the footprint used by the filter."""
+    from openamundsen_da.methods.pf.terrain_analysis import terrain_analysis_paths
+
+    evidence = pd.read_csv(terrain_analysis_paths(ctx.step_dir)[1])
+    rows = local.merge(
+        evidence[["unit_id", "member_id", "value_obs", "value_model", "open_loop_value", "matched_model_time"]],
+        on=["unit_id", "member_id"], validate="one_to_one",
+    )
+    out = []
+    for unit, group in rows.loc[rows["accepted"]].groupby("unit_id"):
+        model = tuple(group["value_model"])
+        time = pd.Timestamp(group["matched_model_time"].iloc[0])
+        out.append(RawBenchmarkCase(
+            score_set="analysis", variable=ctx.variable,
+            stream=_obs_stream(ctx.variable, time, events_by_var, first_event_dates=first_dates),
+            timestamp=time, obs_id=f"terrain_unit_{unit}", step_name=ctx.step_name,
+            obs_value=float(group["value_obs"].iloc[0]), open_loop_value=float(group["open_loop_value"].iloc[0]),
+            da_informed_values=None, prior_values=model, posterior_values=model,
+            posterior_weights=tuple(group["weight"]), prior_weights=tuple(group["prior_weight"]),
+        ))
+    return out
+
+
 def extract_continuous_cases(
     *,
     project_dir: Path,
@@ -583,10 +615,16 @@ def extract_continuous_cases(
     first_event_dates = _first_event_date_by_variable(project_dir)
     out: list[RawBenchmarkCase] = []
     station_sigma_context = None
+    spatial = uses_terrain_weights(project_dir)
+    station_units = None
+    terrain_priors = {}
 
     for variable in sorted({benchmark_variable_spec(v).variable for v in variables}):
         spec = benchmark_variable_spec(variable)
         if spec.kind == "fraction":
+            if spatial:
+                # Local fraction analyses are scored on the observed footprint for each unit.
+                continue
             obs_df = _fraction_summary_rows(
                 setup_dir=setup_dir,
                 project_dir=project_dir,
@@ -651,6 +689,10 @@ def extract_continuous_cases(
             logger.warning("Skipping continuous benchmark for {}: no station observations found", variable)
             continue
         for station_id, obs_series in sorted(obs_series_by_station.items()):
+            if spatial and station_units is None:
+                station_units = _station_units(setup_dir, project_dir)
+            if spatial and station_id not in station_units:
+                continue
             open_loop_series = _open_loop_series_for_variable(project_dir, variable, station_id=station_id)
             named_series = _named_member_series_for_variable(project_dir, variable, station_id=station_id)
             if open_loop_series is None or not named_series:
@@ -666,6 +708,15 @@ def extract_continuous_cases(
                 step_name = _match_step_name(timestamp, windows)
                 if step_name is None:
                     raise ValueError(f"Could not match benchmark timestamp {timestamp} to a PF step")
+                if spatial:
+                    step = project_dir / "steps" / step_name
+                    if step_name not in terrain_priors:
+                        member_ids = [p.name for p in list_member_dirs(step, "prior")]
+                        terrain_priors[step_name] = unit_weight_table(step, member_ids, posterior=False)
+                    table = terrain_priors[step_name]
+                    weights = (None if table is None else tuple(table.loc[station_units[station_id], ordered_member_ids]))
+                else:
+                    weights = _prior_weights_for_members(project_dir / "steps" / step_name, ordered_member_ids)
                 out.append(
                     RawBenchmarkCase(
                         score_set="continuous",
@@ -693,10 +744,7 @@ def extract_continuous_cases(
                             obs_value=float(obs_value),
                             sigma_context=station_sigma_context,
                         ),
-                        da_informed_weights=_prior_weights_for_members(
-                            project_dir / "steps" / step_name,
-                            ordered_member_ids,
-                        ),
+                        da_informed_weights=weights,
                     )
                 )
     return out
@@ -714,6 +762,8 @@ def extract_analysis_cases(
     model_clock = load_model_clock_config(setup_dir)
     out: list[RawBenchmarkCase] = []
 
+    spatial = uses_terrain_weights(project_dir)
+    station_units = None
     fraction_obs_cache: dict[str, pd.DataFrame] = {}
     station_obs_cache: dict[str, dict[str, pd.Series]] = {}
     open_loop_cache: dict[tuple[str, str | None], pd.Series | None] = {}
@@ -726,13 +776,21 @@ def extract_analysis_cases(
     for ctx in analysis_event_contexts(project_dir):
         if not (start_date <= ctx.event_date <= end_date):
             continue
-        weights_df = _weights_for_event(ctx.step_dir, ctx.variable, ctx.assimilation_dt)
+        if spatial:
+            from openamundsen_da.methods.pf.terrain_analysis import load_terrain_analysis
+            local = load_terrain_analysis(ctx.step_dir)
+        else:
+            weights_df = _weights_for_event(ctx.step_dir, ctx.variable, ctx.assimilation_dt)
 
         for benchmark_variable in sorted(selected):
             spec = benchmark_variable_spec(benchmark_variable)
             stream: str | None = None
 
             if spec.kind == "fraction":
+                if spatial:
+                    if benchmark_variable == ctx.variable:
+                        out.extend(_unit_fraction_cases(ctx, events_by_var, first_event_dates, local))
+                    continue
                 if benchmark_variable == ctx.variable:
                     assimilated_values = _assimilated_fraction_values_from_weights(weights_df)
                     if assimilated_values is None:
@@ -883,6 +941,12 @@ def extract_analysis_cases(
                     end_date=end_date,
                 )
             for station_id, obs_series in sorted(station_obs_cache[benchmark_variable].items()):
+                if spatial:
+                    if station_units is None:
+                        station_units = _station_units(setup_dir, project_dir)
+                    if station_id not in station_units:
+                        continue
+                    weights_df = local.loc[local["unit_id"] == station_units[station_id]]
                 key = (benchmark_variable, station_id)
                 if key not in open_loop_cache:
                     open_loop_cache[key] = _open_loop_series_for_variable(

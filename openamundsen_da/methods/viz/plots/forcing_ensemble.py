@@ -34,6 +34,7 @@ from openamundsen_da.io.paths import (
     read_step_config,
 )
 from openamundsen_da.util.loguru_utils import configure_cli_logger
+from openamundsen_da.util.terrain_weights import uses_terrain_weights
 from openamundsen_da.util.ts import (
     apply_window,
     resample_and_smooth,
@@ -178,6 +179,12 @@ def cli_main(argv: Iterable[str] | None = None, *, configure_logger: bool = True
     if configure_logger:
         configure_cli_logger(args.log_level, enqueue=False)
 
+    if uses_terrain_weights(args.step_dir.parent.parent):
+        from openamundsen_da.methods.viz.plots.terrain_diagnostics import plot_terrain_forcing
+
+        plot_terrain_forcing(args.step_dir, args.output_dir or forcing_plot_dir(args.step_dir),
+                            ensemble=args.ensemble, backend=args.backend)
+        return 0
     start = datetime.strptime(args.start_date, "%Y-%m-%d") if args.start_date else None
     end = datetime.strptime(args.end_date, "%Y-%m-%d") if args.end_date else None
 

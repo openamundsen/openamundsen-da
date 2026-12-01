@@ -439,8 +439,35 @@ square, north-up cells in meters. openAMUNDSEN computes slope and aspect on
 the full DEM so that these values retain their terrain context at leaf edges.
 Within the same domain or leaf, disconnected cells can share an ID.
 All active cells take part, including those excluded
-from satellite observations by land cover. The snow model retains its grid,
-and the particle filter continues to update each domain or leaf as a whole.
+from satellite observations by land cover. The default `spatial_mode: domain_wide`
+updates each domain or leaf as a whole, including when a terrain map is present.
+
+To use terrain-unit particle weights, add `spatial_mode: semi_distributed`
+beside `terrain_units`. Each member runs on the full model grid. Each terrain
+unit updates its incoming particle weights and applies the configured ESS
+threshold separately. After resampling, a child inherits all state layers at
+each cell and the forcing corrections for its unit from the selected parent.
+A unit without an accepted observation carries its weights and states forward.
+
+Schedule one of `scf`, `wet_snow`, `station_hs` or `station_swe` per date.
+Wet snow line altitude (`wet_snow_line`) currently requires the domain-wide
+filter. For station observations, the simulation at the station cell informs
+its terrain unit using the assigned uncertainty. The single-station inflation
+factor applies to domain-wide updates.
+
+Both filter modes use the valid satellite area overlapping each modeled cell
+to compute observed and modeled optical or wet snow fractions. The product’s
+`likelihood.<variable>.min_support_coverage_ratio` applies to the eligible
+area of the domain or terrain unit after fixed exclusions. Partly observed
+cells contribute proportionally. This can change domain-wide fraction
+likelihoods and scores compared with the earlier nearest-neighbor mask.
+
+The first window uses one draw per member across its units. For subsequent
+windows, selected temperature, precipitation and humidity corrections apply
+to the interpolated grid before the model derives meteorological quantities
+and partitions rain and snow. The shortwave correction acts on terrain- and
+cloud-adjusted radiation before the longwave and energy-balance calculations.
+
 [Terrain unit outputs]({{ site.baseurl }}{% link output-data.md %}#terrain-units)
 
 ## `step_XX.yml` (step level)

@@ -26,6 +26,7 @@ from openamundsen_da.methods.viz.plots.forcing_ensemble import cli_main as plot_
 from openamundsen_da.methods.viz.plots.project_ensemble import plot_setup_results
 from openamundsen_da.methods.viz.plots.result_overview import cli_main as plot_result_overview_cli
 from openamundsen_da.util.fraction_envelope import aggregate_fraction_envelope
+from openamundsen_da.util.terrain_weights import uses_terrain_weights
 from openamundsen_da.util.da_events import load_assimilation_events
 
 
@@ -198,7 +199,10 @@ def run_live_plots(
                 raise RuntimeError(f"plot_result_overview_cli returned {rc}")
         except Exception as exc:
             logger.warning("Result overview plot skipped after step {}: {}", step_name, exc)
-        plot_weights_for_csv(wcsv)
+        if uses_terrain_weights(cfg.project_dir):
+            plot_setup_weights_overview(cfg.project_dir)
+        else:
+            plot_weights_for_csv(wcsv)
         if station_diagnostics_csv is not None and station_diagnostics_csv.is_file():
             try:
                 plot_station_diagnostics_for_csv(station_diagnostics_csv)

@@ -83,6 +83,9 @@ Open a period's `reports/<schedule>.pdf` for a summary or
 ### `projects/`
 - Project runtime configuration/output roots.
 - `project_*/project_*.yml`: project-level data assimilation configuration and time span.
+- For a semi-distributed project, set `data_assimilation.spatial_mode: semi_distributed`,
+  enable terrain units and select supported observations on the project schedule.
+  The shipped Rofental example includes a domain-wide wet snow line update.
 - To map terrain units in a working copy of Rofental, uncomment the four
   `terrain_units` lines under `data_assimilation` and run
   `openamundsen-da prepare projects/project_2022_2023` from the setup directory.

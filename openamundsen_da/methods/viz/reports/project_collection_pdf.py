@@ -30,6 +30,7 @@ from openamundsen_da.io.paths import (
 )
 from openamundsen_da.methods.viz.maps.generated import GENERATED_DA_MAPS_SUBDIR
 from openamundsen_da.methods.viz.theme import EXPORT_DPI
+from openamundsen_da.methods.viz.plots.terrain_diagnostics import no_accepted_benchmark_observations
 from openamundsen_da.util.da_events import load_assimilation_events
 from openamundsen_da.util.loguru_utils import configure_cli_logger
 from openamundsen_da.util.yaml_utils import read_yaml_mapping
@@ -425,6 +426,16 @@ def collect_project_report_summary(project_dir: Path) -> ProjectReportSummary:
     rejuvenation_cfg = _as_mapping(da_cfg.get("rejuvenation"))
     benchmark_cfg = _as_mapping(da_cfg.get("benchmark"))
 
+    spatial_mode = da_cfg.get("spatial_mode", "domain_wide")
+    if spatial_mode == "semi_distributed":
+        forcing_transition = "Forcing at restart: inherit the selected parent's corrections per terrain unit"
+    else:
+        forcing_transition = (
+            "Rejuvenation: " + _format_mapping_values(
+                rejuvenation_cfg, ("sigma_t", "sigma_p", "sigma_rh", "sigma_sw", "seed", "rebase_open_loop"),
+            )
+        )
+
     likelihood_lines = []
     for key in ("scf", "wet_snow", "wet_snow_line"):
         likelihood_lines.append(
@@ -504,7 +515,9 @@ def collect_project_report_summary(project_dir: Path) -> ProjectReportSummary:
                 "Station: "
                 + _format_mapping_values(
                     station_cfg,
-                    ("default_station_uncertainty_pct", "min_station_uncertainty_pct", "single_station_factor"),
+                    ("default_station_uncertainty_pct", "min_station_uncertainty_pct")
+                    if spatial_mode == "semi_distributed"
+                    else ("default_station_uncertainty_pct", "min_station_uncertainty_pct", "single_station_factor"),
                     labels={
                         "default_station_uncertainty_pct": "default_unc_pct",
                         "min_station_uncertainty_pct": "min_unc_pct",
@@ -522,6 +535,7 @@ def collect_project_report_summary(project_dir: Path) -> ProjectReportSummary:
         ProjectReportSection(
             "Ensemble And Filter",
             (
+                f"Particle filter: {spatial_mode}",
                 "Prior forcing: "
                 + _format_mapping_values(prior_cfg, ("ensemble_size", "random_seed"), labels={"random_seed": "seed"}),
                 "Prior sigmas: "
@@ -535,18 +549,7 @@ def collect_project_report_summary(project_dir: Path) -> ProjectReportSummary:
                     ("algorithm", "ess_threshold_ratio", "seed"),
                     labels={"ess_threshold_ratio": "ess_ratio"},
                 ),
-                "Rejuvenation: "
-                + _format_mapping_values(
-                    rejuvenation_cfg,
-                    (
-                        "sigma_t",
-                        "sigma_p",
-                        "sigma_rh",
-                        "sigma_sw",
-                        "seed",
-                        "rebase_open_loop",
-                    ),
-                ),
+                forcing_transition,
                 "Benchmark: "
                 + _format_mapping_values(
                     benchmark_cfg,
@@ -659,7 +662,7 @@ def collect_project_pdf_items(project_dir: Path) -> ProjectPdfPlan:
     performance_scores_path = optional(project_plot_assim_scores_dir(project_dir) / "performance_scores.png")
     performance_scores_item = (
         PdfImageItem(performance_scores_path, "performance scores")
-        if performance_scores_path is not None
+        if performance_scores_path is not None and not no_accepted_benchmark_observations(project_dir)
         else None
     )
     project_perf_path = optional(project_plot_perf_dir(project_dir) / "project_perf.png")

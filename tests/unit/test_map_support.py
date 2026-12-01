@@ -11,6 +11,7 @@ from openamundsen_da.util import map_support as map_support_mod
 from openamundsen_da.methods.viz.maps.panel_renderers import (
     _prior_wet_fraction_array,
     _single_domain_scf_model_probability_array,
+    _wet_snow_model_classified_array,
 )
 from openamundsen_da.util.map_support import (
     load_map_support_field,
@@ -60,6 +61,20 @@ def test_retained_map_support_round_trips_and_feeds_render_sources(tmp_path: Pat
         wet,
         equal_nan=True,
     )
+
+
+def test_open_loop_wet_snow_class_codes_round_trip(tmp_path: Path) -> None:
+    project = tmp_path / "demo"
+    date = pd.Timestamp("2023-04-29")
+    classes = np.array([[110, 125, np.nan]])
+    write_map_support(project, dates=[date], fields={"wet_snow_open_loop": [classes]})
+    context = SimpleNamespace(project_dir=project, roi_mask=np.isfinite(classes))
+    result = _wet_snow_model_classified_array(
+        context=context, source="open_loop", date=date, derived_cache=None,
+    )
+    np.testing.assert_array_equal(result, classes)
+    with pytest.raises(ValueError, match="Unknown wet-snow model class"):
+        write_map_support(project, dates=[date], fields={"wet_snow_open_loop": [np.array([[127]])]})
 
 
 def test_map_support_validation_binds_roi_domain_and_source_values(tmp_path: Path) -> None:

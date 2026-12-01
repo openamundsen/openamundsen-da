@@ -137,6 +137,7 @@ def enrich_case_scores(
     out["delta_sq_error"] = out["open_loop_sq_error"] - out["sq_error"]
     out["delta_crps"] = out["open_loop_case_crps"] - out["crps"]
     out["obs_kind"] = np.where(out["obs_id"].astype(str).str.lower() == "roi", "roi", "station")
+    out.loc[out["obs_id"].astype(str).str.startswith("terrain_unit_") & out["variable"].isin(["scf", "wet_snow"]), "obs_kind"] = "terrain_unit"
     out["station_uncertainty_pct"] = np.nan
     out["exclude_from_non_sigma_scores"] = False
 
@@ -216,15 +217,16 @@ def _aggregate_group_rows(group: pd.DataFrame) -> pd.Series:
 
 
 def aggregate_scores(case_scores: pd.DataFrame, *, group_cols: Sequence[str]) -> pd.DataFrame:
-    if case_scores.empty:
-        return pd.DataFrame()
-
     rep_group_cols = list(group_cols) + ["representation"]
-    grouped = (
-        case_scores.groupby(rep_group_cols, dropna=False, sort=True)
-        .apply(_aggregate_group_rows)
-        .reset_index()
-    )
+    if case_scores.empty:
+        metrics = ["n_cases", "rmse", "z_rmse", "mae", "bias", "ubrmse", "crps", "spread_mean"]
+        grouped = pd.DataFrame(columns=[*rep_group_cols, *metrics, *(f"coverage_{n}" for n in _COVERAGE_LEVELS)])
+    else:
+        grouped = (
+            case_scores.groupby(rep_group_cols, dropna=False, sort=True)
+            .apply(_aggregate_group_rows)
+            .reset_index()
+        )
     grouped["spread_skill_ratio"] = np.where(
         grouped["rmse"] > 0.0,
         grouped["spread_mean"] / grouped["rmse"],
@@ -266,11 +268,13 @@ def aggregate_scores(case_scores: pd.DataFrame, *, group_cols: Sequence[str]) ->
 
 
 def reliability_rows(case_scores: pd.DataFrame, *, group_cols: Sequence[str]) -> pd.DataFrame:
+    rep_group_cols = list(group_cols) + ["representation"]
     if case_scores.empty:
-        return pd.DataFrame()
+        return pd.DataFrame(columns=[
+            *rep_group_cols, "diagnostic", "nominal_level", "value", "count", "bin_index", "bin_count",
+        ])
 
     rows: list[dict[str, Any]] = []
-    rep_group_cols = list(group_cols) + ["representation"]
     for keys, group in case_scores.groupby(rep_group_cols, dropna=False, sort=True):
         if not isinstance(keys, tuple):
             keys = (keys,)

@@ -20,6 +20,7 @@ import pandas as pd
 from loguru import logger
 
 from openamundsen_da.io.paths import list_step_dirs
+from openamundsen_da.util.terrain_weights import uses_terrain_weights
 from openamundsen_da.util.loguru_utils import configure_cli_logger
 from openamundsen_da.methods.pf.weights import load_prior_weights
 from openamundsen_da.util.stats import (
@@ -85,6 +86,9 @@ def aggregate_fraction_envelope(
     Path or None
         Path to the written envelope CSV, or None if no inputs found.
     """
+    if uses_terrain_weights(setup_dir):
+        logger.info("Skipping {} ROI envelope: particle weights vary between terrain units", value_col)
+        return None
     files = _find_series_files(setup_dir, filename)
     if not files:
         logger.warning("No member series found for {} under {}", filename, setup_dir)

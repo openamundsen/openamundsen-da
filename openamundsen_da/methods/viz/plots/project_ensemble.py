@@ -80,7 +80,8 @@ from openamundsen_da.methods.viz.plots.theme import (
     da_variable_line_color,
 )
 from openamundsen_da.util.stats import envelope
-from openamundsen_da.methods.viz.fraction_series import load_weighted_member_envelope
+from openamundsen_da.methods.viz.fraction_series import load_weighted_member_envelope, terrain_point_units
+from openamundsen_da.util.terrain_weights import uses_terrain_weights
 from openamundsen_da.util.ts import (
     apply_window,
     resample_and_smooth,
@@ -859,6 +860,10 @@ def plot_setup_results(
         raise FileNotFoundError("No point_*.csv files found in any step's results directories")
 
     point_files = [fname for fname in point_files if _point_file_matches_result_variable(fname, var_col)]
+    local = uses_terrain_weights(setup_dir)
+    if local:
+        units = terrain_point_units(setup_dir)
+        point_files = [name for name in point_files if Path(name).stem.removeprefix("point_").lower() in units]
     if stations:
         keep = set(stations)
         point_files = [f for f in point_files if f in keep]
@@ -1018,6 +1023,8 @@ def plot_setup_results(
                     series_transform=_transform_member,
                 )
             except FileNotFoundError:
+                if local:
+                    raise
                 logger.warning(
                     "No PF prior ledger available for {}; rendering the legacy materialized-member summary",
                     fname,
