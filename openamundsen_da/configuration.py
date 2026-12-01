@@ -32,11 +32,13 @@ _DA_KEYS = {
     "assimilation_events",
     "observation_planner",
     "benchmark",
+    "forcing_region_id",
     "h_of_x",
     "landcover_mask",
     "likelihood",
     "output",
     "prior_forcing",
+    "random_walk",
     "rejuvenation",
     "resampling",
     "restart",
@@ -164,6 +166,21 @@ def _nonnegative_seed(mapping: dict[str, Any], key: str, *, path: str, errors: l
         errors.append(f"{path}.{key} must be non-negative")
 
 
+def validate_random_walk(da: dict[str, Any], setup: dict[str, Any]) -> None:
+    """Validate opt-in forcing evolution against the owning model clock."""
+    if "forcing_region_id" in da:
+        region = da["forcing_region_id"]
+        if "random_walk" not in da or not isinstance(region, str) or not region.strip():
+            raise ValueError("forcing_region_id requires a random_walk and a non-empty string ID")
+    if "random_walk" in da:
+        from openamundsen_da.core.random_walk import WalkConfig
+        from openamundsen_da.util.observation_time import parse_model_timestep
+
+        # openAMUNDSEN defaults to hourly if the setup omits timestep.
+        timestep = parse_model_timestep(setup.get("timestep", "h"))
+        WalkConfig.parse(da["random_walk"], timestep)
+
+
 def _validate_pf_stages(da: dict[str, Any], *, errors: list[str]) -> None:
     prior_path = "project.data_assimilation.prior_forcing"
     prior = _mapping(da.get("prior_forcing"), path=prior_path, errors=errors)
@@ -176,19 +193,20 @@ def _validate_pf_stages(da: dict[str, Any], *, errors: list[str]) -> None:
     for key in ("sigma_t", "sigma_p", "sigma_rh", "sigma_sw"):
         _finite_number(prior, key, path=prior_path, errors=errors, minimum=0.0)
 
-    rejuvenation_path = "project.data_assimilation.rejuvenation"
-    rejuvenation = _mapping(da.get("rejuvenation"), path=rejuvenation_path, errors=errors)
-    if "rebase_open_loop" in rejuvenation:
-        errors.append(
-            f"{rejuvenation_path}.rebase_open_loop is unsupported; rejuvenation always rebases from setup forcing"
-        )
-    _unknown_keys(rejuvenation, _REJUVENATION_KEYS, path=rejuvenation_path, errors=errors)
-    _nonnegative_seed(rejuvenation, "seed", path=rejuvenation_path, errors=errors)
-    for key in ("sigma_t", "sigma_p", "sigma_rh", "sigma_sw"):
-        if key in rejuvenation:
-            _finite_number(rejuvenation, key, path=rejuvenation_path, errors=errors, minimum=0.0)
-    if "mu_p" in rejuvenation:
-        _finite_number(rejuvenation, "mu_p", path=rejuvenation_path, errors=errors)
+    if "rejuvenation" in da or "random_walk" not in da:
+        rejuvenation_path = "project.data_assimilation.rejuvenation"
+        rejuvenation = _mapping(da.get("rejuvenation"), path=rejuvenation_path, errors=errors)
+        if "rebase_open_loop" in rejuvenation:
+            errors.append(
+                f"{rejuvenation_path}.rebase_open_loop is unsupported; rejuvenation always rebases from setup forcing"
+            )
+        _unknown_keys(rejuvenation, _REJUVENATION_KEYS, path=rejuvenation_path, errors=errors)
+        _nonnegative_seed(rejuvenation, "seed", path=rejuvenation_path, errors=errors)
+        for key in ("sigma_t", "sigma_p", "sigma_rh", "sigma_sw"):
+            if key in rejuvenation:
+                _finite_number(rejuvenation, key, path=rejuvenation_path, errors=errors, minimum=0.0)
+        if "mu_p" in rejuvenation:
+            _finite_number(rejuvenation, "mu_p", path=rejuvenation_path, errors=errors)
 
     resampling_path = "project.data_assimilation.resampling"
     resampling = _mapping(da.get("resampling"), path=resampling_path, errors=errors)
@@ -490,6 +508,10 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
             errors.append(str(exc))
     variables = _validate_events(project, errors=errors)
     da = project.get("data_assimilation") if isinstance(project.get("data_assimilation"), dict) else {}
+    try:
+        validate_random_walk(da, setup)
+    except ValueError as exc:
+        errors.append(f"project.data_assimilation.random_walk: {exc}")
     _validate_pf_stages(da, errors=errors)
     _validate_likelihood(da, variables, errors=errors)
     obs = _mapping(project.get("obs"), path="project.obs", errors=errors)
@@ -546,4 +568,4 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
     )
 
 
-__all__ = ["ProjectConfiguration", "load_project_configuration"]
+__all__ = ["ProjectConfiguration", "load_project_configuration", "validate_random_walk"]
