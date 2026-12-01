@@ -52,7 +52,8 @@ from openamundsen_da.util.landcover_mask import (
     serialize_landcover_mask_config,
 )
 from openamundsen_da.util.roi import read_single_roi
-from openamundsen_da.util.roi_grid import ensure_setup_roi_vector, load_setup_roi_mask
+from openamundsen_da.util.roi_grid import SetupGridSpec, ensure_setup_roi_vector, load_setup_roi_mask
+from openamundsen_da.util.grid_roi import validate_model_grid
 from openamundsen_da.observer.class_config import load_wetsnow_classes
 from openamundsen_da.util.loguru_utils import configure_cli_logger
 from openamundsen_da.util.observation_time import resolve_acquisition_time
@@ -525,6 +526,18 @@ def _build_wetsnow_summary_row(
         row["unc_max"] = float(np.max(unc_vals))
         row["unc_n_valid"] = unc_n_valid
     return row
+
+
+def compute_model_wet_snow_grid(
+    *, results_dir: Path, date: datetime, aoi_path: Path, landcover_cfg: LandcoverMaskConfig | None,
+    expected_grid: SetupGridSpec,
+) -> np.ndarray:
+    """Return the model wet-snow classification, with NaN for unsupported cells."""
+    path = _find_mask_raster(results_dir, date, subdir="wet_snow", prefix="wet_snow_mask")
+    arr, _, transform, _, _, crs, _ = _read_mask_full_grid(path, aoi_path, lc_cfg=landcover_cfg)
+    validate_model_grid(arr.shape, transform, crs, expected_grid)
+    valid, wet = _compute_valid_and_wet_masks(arr, wet_values=_MODEL_WET, valid_values=_MODEL_VALID)
+    return np.where(valid, wet.astype(float), np.nan)
 
 
 def compute_model_wet_snow_fraction(

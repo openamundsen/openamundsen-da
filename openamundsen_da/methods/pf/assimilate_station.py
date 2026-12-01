@@ -8,9 +8,13 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import rasterio
+from pyproj import Transformer
 from loguru import logger
 
-from openamundsen_da.io.paths import default_results_dir, infer_project_dir, list_member_dirs
+from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.io.paths import default_results_dir, find_setup_yaml, infer_project_dir, list_member_dirs
+from openamundsen_da.util.roi_grid import resolve_setup_grid_spec
 from openamundsen_da.util.observation_time import (
     ModelClockConfig,
     SeriesTimeMatch,
@@ -27,7 +31,7 @@ from openamundsen_da.util.station_da import (
     station_observation_csvs,
     station_variable_spec,
 )
-from openamundsen_da.util.stats import effective_sample_size, gaussian_logpdf, normalize_log_weights
+from openamundsen_da.util.stats import gaussian_logpdf, normalize_log_weights
 from openamundsen_da.util.ts import read_timeseries_csv
 
 
@@ -146,6 +150,7 @@ def _build_active_stations(
     model_clock: ModelClockConfig,
     variable: str,
     station_ids: tuple[str, ...] = (),
+    domain_wide: bool = True,
 ) -> list[ActiveStation]:
     """Resolve active stations with observation values and effective sigmas."""
     spec = station_variable_spec(variable)
@@ -226,10 +231,10 @@ def _build_active_stations(
     if missing:
         raise ValueError(f"Reviewed station IDs unavailable for {variable} on {date.date()}: {sorted(missing)}")
 
-    if not active:
+    if not active and domain_wide:
         raise ValueError(f"No active station observations found for {variable} on {date.date()} in {obs_dir}")
 
-    if len(active) == 1:
+    if domain_wide and len(active) == 1:
         st = active[0]
         inflated_sigma = float(st.sigma_base) * float(config.single_station_factor)
         logger.warning(
@@ -257,6 +262,34 @@ def _build_active_stations(
     return active
 
 
+def station_terrain_units(setup_dir: Path, project_dir: Path, unit_grid: np.ndarray) -> dict[str, int]:
+    """Map named model output points to their containing active terrain units."""
+    cfg = _read_yaml_file(find_setup_yaml(setup_dir)) or {}
+    timeseries = (cfg.get("output_data") or {}).get("timeseries") or {}
+    spec = resolve_setup_grid_spec(setup_dir)
+    if unit_grid.shape != (spec.rows, spec.cols):
+        raise ValueError("Station terrain-unit grid must match the setup grid")
+    coordinates = {}
+    if timeseries.get("add_default_points", True):
+        # The framework materializes the forcing roster from setup/meteo/stations.csv.
+        meteo = (cfg.get("input_data") or {}).get("meteo") or {}
+        stations = pd.read_csv(setup_dir / "meteo" / "stations.csv", dtype={"id": str})
+        transformer = Transformer.from_crs(meteo.get("crs") or spec.crs, spec.crs, always_xy=True)
+        for station in stations.itertuples():
+            coordinates[str(station.id).strip().lower()] = transformer.transform(station.x, station.y)
+    for index, point in enumerate(timeseries.get("points") or [], start=1):
+        key = str(point.get("name", f"point{index}")).strip().lower()
+        if key in coordinates:
+            raise ValueError(f"Duplicate station output point: {key}")
+        coordinates[key] = (point["x"], point["y"])
+    mapping = {}
+    for station_id, (x, y) in coordinates.items():
+        row, col = rasterio.transform.rowcol(spec.transform, x, y)
+        if 0 <= row < spec.rows and 0 <= col < spec.cols and unit_grid[row, col] > 0:
+            mapping[station_id] = int(unit_grid[row, col])
+    return mapping
+
+
 def assimilate_station_for_date(
     *,
     setup_dir: Path,
@@ -265,6 +298,7 @@ def assimilate_station_for_date(
     date: datetime,
     variable: str,
     station_ids: tuple[str, ...] = (),
+    unit_grid: np.ndarray | None = None,
 ) -> StationAssimilationResult:
     """Assimilate one station variable for one ROI/date using point outputs."""
     project_dir = infer_project_dir(step_dir)
@@ -283,18 +317,22 @@ def assimilate_station_for_date(
         config=config,
         model_clock=model_clock,
         variable=variable,
-        station_ids=station_ids,
+        station_ids=station_ids, domain_wide=unit_grid is None,
     )
 
-    member_rows: list[dict] = []
+    if unit_grid is None:
+        station_units = {st.station_id: 1 for st in active_stations}
+        units = [1]
+    else:
+        station_units = station_terrain_units(setup_dir, project_dir, unit_grid)
+        missing = {st.station_id for st in active_stations} - station_units.keys()
+        if missing:
+            raise ValueError(f"Active stations have no model output point in a terrain unit: {sorted(missing)}")
+        units = np.unique(unit_grid[unit_grid > 0])
+
     diagnostics_rows: list[dict] = []
     for member_dir in members:
         results_dir = default_results_dir(member_dir)
-        member_residuals: list[float] = []
-        member_sigmas: list[float] = []
-        normalized_sq_terms: list[float] = []
-        total_log_likelihood = 0.0
-
         for station in active_stations:
             model_csv = results_dir / f"point_{station.station_id}.csv"
             if not model_csv.is_file():
@@ -325,14 +363,11 @@ def assimilate_station_for_date(
             residual = float(station.obs_value) - float(model_value)
             sigma = float(station.sigma)
             log_likelihood = float(gaussian_logpdf(np.asarray([residual]), np.asarray([sigma]))[0])
-            total_log_likelihood += log_likelihood
-            member_residuals.append(residual)
-            member_sigmas.append(sigma)
-            normalized_sq_terms.append((residual / sigma) ** 2)
             diagnostics_rows.append(
                 {
                     "date": pd.Timestamp(date).strftime("%Y-%m-%d %H:%M:%S"),
                     "variable": variable,
+                    "unit_id": station_units[station.station_id],
                     "station_id": station.station_id,
                     "member_id": member_dir.name,
                     "obs_value": station.obs_value,
@@ -354,43 +389,45 @@ def assimilate_station_for_date(
                 }
             )
 
-        member_rows.append(
-            {
-                "member_id": member_dir.name,
-                "value_obs": float(np.mean([s.obs_value for s in active_stations])),
-                "value_model": float(np.mean([s.obs_value - r for s, r in zip(active_stations, member_residuals)])),
-                "residual": float(np.mean(member_residuals)),
-                "residual_abs_mean": float(np.mean(np.abs(member_residuals))),
-                "residual_rms": float(np.sqrt(np.mean(np.square(member_residuals)))),
-                "normalized_residual_rms": float(np.sqrt(np.mean(normalized_sq_terms))),
-                "sigma": float(np.mean(member_sigmas)),
-                "n_stations": len(active_stations),
-                "log_weight": total_log_likelihood,
-            }
-        )
-
-    weights_df = pd.DataFrame(member_rows).sort_values("member_id").reset_index(drop=True)
-    weights_df["weight"] = normalize_log_weights(weights_df["log_weight"].to_numpy(dtype=float))
-    ess = effective_sample_size(weights_df["weight"].to_numpy(dtype=float))
-
     diagnostics_df = pd.DataFrame(diagnostics_rows)
-    diagnostics_df = diagnostics_df.merge(
-        weights_df[["member_id", "weight", "log_weight"]],
-        on="member_id",
-        how="left",
-        suffixes=("", "_member"),
-    )
-    diagnostics_df = diagnostics_df.rename(columns={"weight": "final_weight", "log_weight": "final_log_weight"})
-    diagnostics_df = diagnostics_df.sort_values(["station_id", "member_id"]).reset_index(drop=True)
-
-    logger.info(
-        "{} assimilation | date={} members={} active_stations={} ESS={:.1f}",
-        spec.label,
-        pd.Timestamp(date).strftime("%Y-%m-%d"),
-        len(weights_df),
-        len(active_stations),
-        ess,
-    )
+    if diagnostics_df.empty:
+        diagnostics_df = pd.DataFrame(columns=["unit_id", "station_id", "member_id", "log_likelihood"])
+    rows = []
+    groups = {} if diagnostics_df.empty else dict(tuple(diagnostics_df.groupby(["unit_id", "member_id"])))
+    for unit_id in units:
+        for member in members:
+            group = groups.get((unit_id, member.name))
+            accepted = group is not None
+            reason = "accepted" if accepted else "no_active_station"
+            row = {
+                "unit_id": unit_id, "member_id": member.name, "n_stations": 0, "source": "",
+                "accepted": accepted, "reason": reason, "support_gate_triggered": not accepted,
+                "support_gate_reason": "" if accepted else reason, "log_weight": 0.0, "log_likelihood": np.nan,
+                "value_obs": np.nan, "value_model": np.nan, "residual": np.nan, "sigma": np.nan,
+                "residual_abs_mean": np.nan, "residual_rms": np.nan, "normalized_residual_rms": np.nan,
+            }
+            if group is not None:
+                ll = group["log_likelihood"].sum()
+                residuals = group["residual"]
+                row.update(
+                    n_stations=len(group), source=";".join(group["station_id"]),
+                    value_obs=group["obs_value"].mean(), value_model=group["model_value"].mean(),
+                    residual=residuals.mean(), residual_abs_mean=residuals.abs().mean(),
+                    residual_rms=np.sqrt((residuals ** 2).mean()),
+                    normalized_residual_rms=np.sqrt(((residuals / group["sigma"]) ** 2).mean()),
+                    sigma=group["sigma"].mean(), log_weight=ll, log_likelihood=ll,
+                )
+            rows.append(row)
+    weights_df = pd.DataFrame(rows)
+    weights_df["weight"] = weights_df.groupby("unit_id")["log_weight"].transform(lambda w: normalize_log_weights(w.to_numpy()))
+    if not diagnostics_df.empty:
+        diagnostics_df = diagnostics_df.merge(
+            weights_df[["unit_id", "member_id", "weight", "log_weight"]], on=["unit_id", "member_id"], validate="many_to_one",
+        ).rename(columns={"weight": "final_weight", "log_weight": "final_log_weight"})
+        diagnostics_df = diagnostics_df.sort_values(["station_id", "member_id"]).reset_index(drop=True)
+    if unit_grid is None:
+        weights_df = weights_df.drop(columns="unit_id")
+        diagnostics_df = diagnostics_df.drop(columns="unit_id")
     return StationAssimilationResult(weights=weights_df, diagnostics=diagnostics_df)
 
 
@@ -401,6 +438,7 @@ def assimilate_station_hs_for_date(
     ensemble: str,
     date: datetime,
     station_ids: tuple[str, ...] = (),
+    unit_grid: np.ndarray | None = None,
 ) -> StationAssimilationResult:
     """Assimilate station snow depth (HS) observations for one DA date."""
     return assimilate_station_for_date(
@@ -408,7 +446,7 @@ def assimilate_station_hs_for_date(
         step_dir=step_dir,
         ensemble=ensemble,
         date=date,
-        station_ids=station_ids,
+        station_ids=station_ids, unit_grid=unit_grid,
         variable="station_hs",
     )
 
@@ -420,6 +458,7 @@ def assimilate_station_swe_for_date(
     ensemble: str,
     date: datetime,
     station_ids: tuple[str, ...] = (),
+    unit_grid: np.ndarray | None = None,
 ) -> StationAssimilationResult:
     """Assimilate station SWE observations for one DA date."""
     return assimilate_station_for_date(
@@ -427,6 +466,6 @@ def assimilate_station_swe_for_date(
         step_dir=step_dir,
         ensemble=ensemble,
         date=date,
-        station_ids=station_ids,
+        station_ids=station_ids, unit_grid=unit_grid,
         variable="station_swe",
     )

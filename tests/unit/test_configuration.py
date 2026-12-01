@@ -101,6 +101,21 @@ def test_load_project_configuration_returns_canonical_absolute_paths(tmp_path: P
     assert config.model_grid_format == "netcdf"
 
 
+def test_terrain_filter_accepts_scf_and_rejects_wet_snow_line(tmp_path: Path) -> None:
+    project_dir = _write_valid_project(tmp_path)
+    path = project_dir / "winter.yml"
+    text = path.read_text().replace(
+        "data_assimilation:",
+        "data_assimilation:\n  spatial_mode: semi_distributed"
+        "\n  terrain_units: {elevation_band_m: 200, aspect_sectors: 4, slope_classes: true}",
+    )
+    path.write_text(text)
+    assert load_project_configuration(project_dir).project["data_assimilation"]["spatial_mode"] == "semi_distributed"
+    path.write_text(text.replace("variable: scf", "variable: wet_snow_line"))
+    with pytest.raises(ProjectValidationError, match="wet_snow_line is unsupported in semi_distributed mode"):
+        load_project_configuration(project_dir)
+
+
 def test_single_domain_configuration_allows_runner_managed_meteo_dir(tmp_path: Path) -> None:
     project_dir = _write_valid_project(tmp_path)
     setup_yaml = project_dir.parent.parent / "alpine.yml"
@@ -221,6 +236,8 @@ def test_configuration_rejects_unknown_compact_grid_metrics(tmp_path: Path) -> N
             "cleanup_after_setup",
         ),
         ("variable: scf", "variable: wet_snow_fraction", "removed alias"),
+        ("data_assimilation:", "data_assimilation:\n  spatial_mode: invalid", "spatial_mode"),
+        ("data_assimilation:", "data_assimilation:\n  spatial_mode: semi_distributed", "requires data_assimilation.terrain_units"),
     ],
 )
 def test_load_project_configuration_rejects_invalid_contract(

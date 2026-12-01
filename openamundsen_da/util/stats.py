@@ -260,7 +260,7 @@ def systematic_resample(rng: Generator, weights: np.ndarray, n: int | None = Non
 
 def compute_obs_sigma(
     y: float,
-    n_valid: int | None,
+    n_valid: float | None,
     cloud_fraction: float,
     *,
     use_binomial: bool,

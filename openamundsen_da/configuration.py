@@ -43,6 +43,7 @@ _DA_KEYS = {
     "station",
     "subdomain_event_filter",
     "terrain_units",
+    "spatial_mode",
     "uncertainty",
     "wet_snow",
     "wet_snow_line",
@@ -318,6 +319,11 @@ def _validate_observation_product(
 def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
     da = _mapping(project.get("data_assimilation"), path="project.data_assimilation", errors=errors)
     _unknown_keys(da, _DA_KEYS, path="project.data_assimilation", errors=errors)
+    spatial_mode = da.get("spatial_mode", "domain_wide")
+    if spatial_mode not in ("domain_wide", "semi_distributed"):
+        errors.append("data_assimilation.spatial_mode must be domain_wide or semi_distributed")
+    if spatial_mode == "semi_distributed" and "terrain_units" not in da:
+        errors.append("semi_distributed mode requires data_assimilation.terrain_units")
     try:
         terrain_unit_config(da)
     except ValueError as exc:
@@ -376,6 +382,8 @@ def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
         if variable == "wet_snow_fraction":
             errors.append(f"{path}.variable uses removed alias 'wet_snow_fraction'; use 'wet_snow'")
             variable = "wet_snow"
+        if spatial_mode == "semi_distributed" and variable == "wet_snow_line":
+            errors.append(f"{path}: wet_snow_line is unsupported in semi_distributed mode")
         variables.add(variable)
         if not is_station_variable(variable):
             _required(event, "product", path=path, errors=errors)

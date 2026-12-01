@@ -11,6 +11,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from openamundsen_da.configuration import ProjectConfiguration, load_project_configuration
+from openamundsen_da.core.terrain_forcing import FORCING_FILENAME
 from openamundsen_da.exceptions import (
     LowDiskSpaceError,
     ProjectCleanupError,
@@ -34,6 +35,7 @@ from openamundsen_da.io.paths import (
     member_run_manifest_path,
     open_loop_dir,
 )
+from openamundsen_da.methods.pf.terrain_analysis import terrain_analysis_paths
 from openamundsen_da.methods.viz.reports import build_project_collection_pdf
 from openamundsen_da.observer.satellite_scf import generate_project_from_summary as prepare_scf_observations
 from openamundsen_da.observer.satellite_wet_snow_s1 import (
@@ -549,6 +551,14 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
             if path.resolve() != manifest_path.resolve()
             and (config.project_dir / "results" / "plots" / "perf").resolve() not in path.resolve().parents
         ]
+        if da.get("spatial_mode") == "semi_distributed":
+            steps = list_steps_sorted(config.project_dir)
+            for step in steps[:-1]:
+                output_files.extend(terrain_analysis_paths(step))
+            for step in steps:
+                output_files.extend(
+                    member / FORCING_FILENAME for member in list_member_dirs(step, "prior")
+                )
         outputs = file_inventory(root=config.setup_dir, files=output_files)
         duration = time.monotonic() - started
         manifest.update(

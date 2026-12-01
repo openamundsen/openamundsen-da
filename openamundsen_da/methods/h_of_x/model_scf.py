@@ -66,6 +66,7 @@ from openamundsen_da.util.landcover_mask import (
 )
 from openamundsen_da.util.grid_roi import read_grid_slice_roi_masked_array, valid_mask
 from openamundsen_da.util.stats import sigmoid
+from openamundsen_da.util.roi_grid import SetupGridSpec
 from openamundsen_da.methods.daily_aoi_series import (
     compute_step_daily_series_for_all_members,
     step_start_end,
@@ -167,7 +168,7 @@ def _scf_logistic(x: np.ma.MaskedArray, h0: float, k: float) -> Tuple[int, float
     return n_valid, scf
 
 
-def compute_model_scf_binary_grid(
+def compute_model_scf_grid(
     *,
     setup_dir: Path,
     project_dir: Path,
@@ -178,8 +179,10 @@ def compute_model_scf_binary_grid(
     date: datetime,
     variable: Variable = "hs",
     params: SCFParams | None = None,
+    method: Method = "depth_threshold",
+    expected_grid: SetupGridSpec | None = None,
 ) -> np.ndarray:
-    """Return a full-grid binary snow-cover field masked outside the ROI."""
+    """Return a full-grid snow-cover fraction field masked outside the ROI."""
 
     ensure_gdal_proj_from_conda()
     params = params or SCFParams()
@@ -198,12 +201,31 @@ def compute_model_scf_binary_grid(
     arr = read_grid_slice_roi_masked_array(
         slice_,
         Path(aoi_path),
-        landcover_cfg=lc_cfg,
+        landcover_cfg=lc_cfg, expected_grid=expected_grid,
     )
     valid = _valid_mask(arr)
     out = np.full(arr.shape, np.nan, dtype=float)
-    out[valid] = np.where(np.ma.getdata(arr)[valid] > float(params.h0), 1.0, 0.0)
+    delta = np.ma.getdata(arr)[valid] - float(params.h0)
+    if method == "logistic":
+        out[valid] = sigmoid(float(params.k) * np.clip(delta, -1e6, 1e6))
+    elif method == "depth_threshold":
+        out[valid] = delta > 0
+    else:
+        raise ValueError(f"Unknown SCF method: {method}")
     return out
+
+
+def compute_model_scf_binary_grid(
+    *, setup_dir: Path, project_dir: Path, results_dir: Path, aoi_path: Path,
+    landcover_cfg: LandcoverMaskConfig | None = None, apply_landcover_mask: bool = True,
+    date: datetime, variable: Variable = "hs", params: SCFParams | None = None,
+) -> np.ndarray:
+    """Return the deterministic snow-cover classification for the model grid."""
+    return compute_model_scf_grid(
+        setup_dir=setup_dir, project_dir=project_dir, results_dir=results_dir, aoi_path=aoi_path,
+        landcover_cfg=landcover_cfg, apply_landcover_mask=apply_landcover_mask, date=date,
+        variable=variable, params=params, method="depth_threshold",
+    )
 
 
 def compute_model_scf(

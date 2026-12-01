@@ -54,6 +54,18 @@ def terrain_unit_paths(project_dir: Path) -> tuple[Path, Path]:
     return folder / "terrain_units.tif", folder / "terrain_units.csv"
 
 
+def read_terrain_unit_grid(project_dir: Path) -> np.ndarray:
+    """Load the integer mapping produced during project preparation."""
+    path, _ = terrain_unit_paths(project_dir)
+    with rasterio.open(path) as src:
+        grid = src.read(1)
+        if src.count != 1 or grid.dtype.kind not in "iu" or src.nodata != 0:
+            raise ValueError(f"Invalid prepared terrain-unit grid: {path}")
+    if np.any(grid < 0) or not np.any(grid > 0):
+        raise ValueError(f"No valid terrain-unit mapping in {path}")
+    return grid
+
+
 def terrain_input_inventory(setup_dir: Path) -> list[dict]:
     """Fingerprint the DEM, its raster metadata and the effective model ROI."""
     roi, spec = read_setup_roi(setup_dir)

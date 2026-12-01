@@ -57,8 +57,11 @@ from openamundsen_da.io.paths import (
     list_steps_sorted,
     member_run_manifest_path,
     meteo_dir_for_member,
+    state_pointer_path,
 )
-from openamundsen_da.util.restart_state import validate_restart_state
+from openamundsen_da.util.restart_state import restore_terrain_restart, validate_restart_state
+from openamundsen_da.core.terrain_forcing import TerrainForcingModel
+from openamundsen_da.terrain_units import read_terrain_unit_grid
 
 @dataclass
 class MemberRunResult:
@@ -385,14 +388,21 @@ def run_member(
         results_dir.mkdir(parents=True, exist_ok=True)
 
         logger.info(f"[{member_name}] Initializing model")
-        model = OpenAmundsen(cfg)
+        local = da_cfg.get("spatial_mode") == "semi_distributed" and member_name != "open_loop"
+        model = TerrainForcingModel(cfg) if local else OpenAmundsen(cfg)
         model.initialize()
+        if local:
+            unit_grid = read_terrain_unit_grid(project_dir)
+            model.set_unit_forcing(unit_grid, member_dir)
         # Warm start (strict for steps >= 01): copy state via member-root pointer
         if do_restart:
             state_file = _resolve_state_file(results_dir)
             if state_file is None:
                 raise RuntimeError(f"Warm start required but state pointer missing/invalid under {results_dir.parent}")
-            _copy_state_vars_from_init_file(state_file, model)
+            if local:
+                restore_terrain_restart(model, unit_grid, state_pointer_path(member_dir), state_file)
+            else:
+                _copy_state_vars_from_init_file(state_file, model)
             logger.info(f"[{member_name}] Loaded state from {state_file}")
         logger.info(f"[{member_name}] Running model")
         model.run()

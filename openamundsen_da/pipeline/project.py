@@ -27,6 +27,7 @@ from loguru import logger
 import numpy as np
 import pandas as pd
 
+from openamundsen_da.terrain_units import read_terrain_unit_grid
 from openamundsen_da.configuration import load_project_configuration
 from openamundsen_da.core.constants import LOGURU_FORMAT
 from openamundsen_da.core.env import _read_yaml_file
@@ -341,8 +342,9 @@ def _update_station_diagnostics_weights(path: Path, weights: pd.DataFrame) -> No
         if column in diagnostics.columns
     ]
     diagnostics = diagnostics.drop(columns=stale)
+    keys = ["unit_id", "member_id"] if "unit_id" in weights.columns else ["member_id"]
     aligned = weights[
-        ["member_id", "prior_weight", "prior_log_weight", "log_likelihood", "weight", "log_weight"]
+        [*keys, "prior_weight", "prior_log_weight", "log_likelihood", "weight", "log_weight"]
     ].rename(
         columns={
             "log_likelihood": "member_log_likelihood",
@@ -350,7 +352,7 @@ def _update_station_diagnostics_weights(path: Path, weights: pd.DataFrame) -> No
             "log_weight": "final_log_weight",
         }
     )
-    diagnostics = diagnostics.merge(aligned, on="member_id", how="left", validate="many_to_one")
+    diagnostics = diagnostics.merge(aligned, on=keys, how="left", validate="many_to_one")
     diagnostics.to_csv(path, index=False)
 
 
@@ -363,7 +365,9 @@ def _run_assimilation_for_event(
     assim_dir: Path,
     ev: AssimilationEvent,
     assim_dt: datetime,
+    unit_grid: np.ndarray | None = None,
 ) -> tuple[pd.DataFrame, Path | None]:
+    local = {"unit_grid": unit_grid} if unit_grid is not None else {}
     if ev.variable == "wet_snow_line":
         weights = assimilate_wet_snow_line_for_date(
             setup_dir=cfg.setup_dir,
@@ -386,6 +390,7 @@ def _run_assimilation_for_event(
             landcover_cfg=lc_cfg,
             obs_csv=None,
             product=ev.product,
+            **local,
         )
         return weights, None
     if ev.variable == "station_hs":
@@ -395,7 +400,10 @@ def _run_assimilation_for_event(
             ensemble="prior",
             date=assim_dt,
             station_ids=ev.station_ids,
+            **local,
         )
+        if unit_grid is not None and station_result.diagnostics.empty:
+            return station_result.weights, None
         diag_csv = _write_station_diagnostics(
             assim_dir=assim_dir,
             variable=ev.variable,
@@ -410,7 +418,10 @@ def _run_assimilation_for_event(
             ensemble="prior",
             date=assim_dt,
             station_ids=ev.station_ids,
+            **local,
         )
+        if unit_grid is not None and station_result.diagnostics.empty:
+            return station_result.weights, None
         diag_csv = _write_station_diagnostics(
             assim_dir=assim_dir,
             variable=ev.variable,
@@ -427,6 +438,7 @@ def _run_assimilation_for_event(
         landcover_cfg=lc_cfg,
         obs_csv=None,
         product=ev.product,
+        **local,
     )
     return weights, None
 
@@ -503,6 +515,21 @@ def _storage_summary(value: object) -> StorageAccountingSummary:
     if not isinstance(value, dict):
         raise RuntimeError("Producer omitted its required storage accounting summary")
     return StorageAccountingSummary.from_dict(value)
+
+
+def _terrain_storage_summary(step_dir: Path, summary: StorageAccountingSummary, overwrite: bool):
+    """Replay the same admission payload after validated model outputs are reused."""
+    from openamundsen_da.manifests import load_manifest, write_manifest_atomic
+
+    path = step_dir / "assim" / "terrain_storage_accounting.json"
+    existing = load_manifest(path)
+    if existing is not None and not overwrite:
+        result = _storage_summary(existing)
+        if result.completed_step != step_dir.name:
+            raise ValueError(f"Incorrect step identity in {path}")
+        return result
+    write_manifest_atomic(path, summary.as_dict())
+    return summary
 
 
 def _setup_logger(project_dir: Path, log_level: str) -> None:
@@ -698,23 +725,26 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
     initial_members = list_member_dirs(steps[0] / "ensembles", "prior")
     if not initial_members:
         raise RuntimeError(f"No prior members available for PF initialization in {steps[0]}")
-    initial_weight_csv, initial_weight_manifest = prior_weight_paths(steps[0])
-    if initial_weight_csv.is_file() and initial_weight_manifest.is_file():
-        load_prior_weights(steps[0], [member.name for member in initial_members])
-    elif initial_weight_csv.exists() or initial_weight_manifest.exists():
-        raise RuntimeError(f"Incomplete PF prior-weight ledger in {steps[0] / 'assim'}")
-    else:
-        existing_event_weights = [
-            path
-            for step in steps
-            for path in (step / "assim").glob("weights_*.csv")
-        ]
-        if existing_event_weights:
-            raise RuntimeError(
-                "Existing assimilation artifacts do not have the required sequential PF weight ledger; "
-                "v0.9.3 chains are view-only and must be rerun from a fresh project"
-            )
-        initialize_prior_weights(steps[0], [member.name for member in initial_members])
+    spatial = project_config.project["data_assimilation"].get("spatial_mode") == "semi_distributed"
+    unit_grid = read_terrain_unit_grid(cfg.project_dir) if spatial else None
+    if not spatial:
+        initial_weight_csv, initial_weight_manifest = prior_weight_paths(steps[0])
+        if initial_weight_csv.is_file() and initial_weight_manifest.is_file():
+            load_prior_weights(steps[0], [member.name for member in initial_members])
+        elif initial_weight_csv.exists() or initial_weight_manifest.exists():
+            raise RuntimeError(f"Incomplete PF prior-weight ledger in {steps[0] / 'assim'}")
+        else:
+            existing_event_weights = [
+                path
+                for step in steps
+                for path in (step / "assim").glob("weights_*.csv")
+            ]
+            if existing_event_weights:
+                raise RuntimeError(
+                    "Existing assimilation artifacts do not have the required sequential PF weight ledger; "
+                    "v0.9.3 chains are view-only and must be rerun from a fresh project"
+                )
+            initialize_prior_weights(steps[0], [member.name for member in initial_members])
 
     roi_grid = ensure_setup_roi_grid(cfg.setup_dir)
     logger.info("Using ROI grid: {}", roi_grid)
@@ -943,190 +973,213 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
         # re-running oa-da-project can skip already-assimilated steps.
         assim_dir = Path(step_dir) / "assim"
         assim_dir.mkdir(parents=True, exist_ok=True)
-        weights_name = weights_csv_name(ev.variable, assim_dt)
-        wcsv = assim_dir / weights_name
-        rs_cfg = _read_resampling_from_project(cfg.project_dir)
-        algo = rs_cfg.algorithm
-        ess_thr_abs = float(rs_cfg.ess_threshold or 0.0)
-        ess_thr_ratio = rs_cfg.ess_threshold_ratio
-        station_diag_csv: Path | None = None
-        if is_station_variable(ev.variable):
-            station_diag_csv = assim_dir / station_diagnostics_csv_name(ev.variable, assim_dt)
-        if wcsv.is_file() and not cfg.overwrite:
-            logger.info(
-                "Weights CSV already exists for {}; overwrite=False -> reusing existing weights: {}",
-                step_name,
-                wcsv,
+        if unit_grid is not None:
+            from openamundsen_da.methods.pf.terrain_analysis import analyze_terrain_event, terrain_analysis_paths
+
+            evidence, station_diag_csv = _run_assimilation_for_event(
+                cfg=cfg, step_dir=step_dir, roi=roi, lc_cfg=lc_cfg, assim_dir=assim_dir,
+                ev=ev, assim_dt=assim_dt, unit_grid=unit_grid,
             )
-            weights = load_event_weights(
-                wcsv,
-                project_dir=cfg.project_dir,
-                step_dir=step_dir,
+            members = [member.name for member in list_member_dirs(step_dir / "ensembles", "prior")]
+            resampling = _read_resampling_from_project(cfg.project_dir)
+            threshold = (len(members) * resampling.ess_threshold_ratio
+                         if resampling.ess_threshold_ratio is not None else resampling.ess_threshold)
+            analysis = analyze_terrain_event(
+                step_dir=step_dir, previous_step_dir=steps[i - 1] if i else None,
+                unit_ids=np.unique(unit_grid[unit_grid > 0]).tolist(), member_ids=members,
+                evidence=evidence, event_key=f"{ev.date}:{ev.variable}", seed=resampling.seed,
+                ess_threshold=threshold, overwrite=cfg.overwrite,
             )
-            required_weight_columns = {
-                "member_id",
-                "prior_log_weight",
-                "prior_weight",
-                "log_likelihood",
-                "log_weight",
-                "weight",
-            }
-            if not required_weight_columns.issubset(weights.columns):
-                raise RuntimeError(
-                    f"Existing weights use an incompatible pre-ledger contract: {wcsv}; "
-                    "rerun the project from a fresh copy"
-                )
-            prior = load_prior_weights(step_dir, weights["member_id"].astype(str).tolist())
-            if not np.allclose(
-                pd.to_numeric(weights["prior_weight"], errors="raise").to_numpy(dtype=float),
-                prior["weight"].to_numpy(dtype=float),
-            ):
-                raise RuntimeError(f"Existing event weights do not match the prior-weight ledger: {wcsv}")
-        else:
-            try:
-                weights, station_diag_csv = _run_assimilation_for_event(
-                    cfg=cfg,
-                    step_dir=step_dir,
-                    roi=roi,
-                    lc_cfg=lc_cfg,
-                    assim_dir=assim_dir,
-                    ev=ev,
-                    assim_dt=assim_dt,
-                )
-            except FileNotFoundError as exc:
-                logger.error(
-                    "Assimilation failed for step {} at date {}: {}. "
-                    "Ensure the appropriate obs CSV exists under {}/obs for this date "
-                    "or generate it via the corresponding observer CLI.",
-                    step_name,
-                    assim_dt.strftime("%Y-%m-%d"),
-                    exc,
-                    step_dir,
-                )
-                raise
-            weights = combine_event_weights(weights, step_dir=step_dir)
-            n_members = len(weights)
-            threshold = (
-                float(ess_thr_ratio) * float(n_members)
-                if ess_thr_ratio is not None
-                else float(ess_thr_abs)
-            )
-            posterior_ess = float(weights["posterior_ess"].iloc[0])
-            resampled = bool(threshold > 0.0 and posterior_ess < threshold)
-            weights["resampling_threshold"] = threshold
-            weights["resampling_threshold_ratio"] = ess_thr_ratio
-            weights["resampled"] = resampled
-            weights["ess_below_threshold"] = resampled
-            write_event_weights(
-                wcsv,
-                weights,
-                project_dir=cfg.project_dir,
-                step_dir=step_dir,
-            )
+            boundary_outputs = list(terrain_analysis_paths(step_dir))
+            wcsv = boundary_outputs[0]
             if station_diag_csv is not None:
-                _update_station_diagnostics_weights(station_diag_csv, weights)
-            logger.info(
-                "Wrote recursive PF weights -> {} (prior ESS={:.2f}, posterior ESS={:.2f}, threshold={:.2f}, resampled={})",
-                wcsv,
-                float(weights["prior_ess"].iloc[0]),
-                posterior_ess,
-                threshold,
-                resampled,
-            )
-
-        # Resample to posterior
-        posterior_root = Path(step_dir) / "ensembles" / "posterior"
-        has_posterior = posterior_root.is_dir() and any(posterior_root.glob("member_*"))
-        if has_posterior and not cfg.overwrite:
-            logger.info("Posterior ensemble already exists and overwrite=False; skipping resampling.")
+                _update_station_diagnostics_weights(station_diag_csv, analysis)
+                boundary_outputs.append(station_diag_csv)
         else:
-            ratio_text = f"{ess_thr_ratio:.3f}" if ess_thr_ratio is not None else "None"
-            logger.info(
-                "Resampling to posterior ... (algorithm={} seed={} ess_thr_abs={} ess_thr_ratio={})",
-                algo,
-                rs_cfg.seed if rs_cfg.seed is not None else "auto",
-                ess_thr_abs,
-                ratio_text,
-            )
-            resampling_summary = resample_from_weights(
-                step_dir=step_dir,
-                source_ensemble="prior",
-                weights_csv=wcsv,
-                target_ensemble="posterior",
-                seed=rs_cfg.seed,
-                algorithm=algo,
-                ess_threshold=ess_thr_abs,
-                ess_threshold_ratio=ess_thr_ratio,
-                overwrite=bool(cfg.overwrite),
-            )
-        if has_posterior and not cfg.overwrite:
-            # Re-evaluate the deterministic resampling decision and validate
-            # the existing materialization against its mapping.
-            resampling_summary = resample_from_weights(
-                step_dir=step_dir,
-                source_ensemble="prior",
-                weights_csv=wcsv,
-                target_ensemble="posterior",
-                seed=rs_cfg.seed,
-                algorithm=algo,
-                ess_threshold=ess_thr_abs,
-                ess_threshold_ratio=ess_thr_ratio,
-                overwrite=False,
-            )
-        expected_resampled = bool(weights["resampled"].iloc[0])
-        if bool(resampling_summary["resampled"]) != expected_resampled:
-            raise RuntimeError(
-                f"Resampling result disagrees with recorded event decision in {wcsv}"
-            )
-
-        mapping = pd.read_csv(Path(resampling_summary["indices_csv"]))
-        next_weight_csv, next_weight_manifest = prior_weight_paths(steps[i + 1])
-        if next_weight_csv.exists() != next_weight_manifest.exists():
-            raise RuntimeError(f"Incomplete next-step PF ledger in {steps[i + 1] / 'assim'}")
-        if next_weight_csv.is_file() and next_weight_manifest.is_file() and not cfg.overwrite:
-            expected_ids = mapping["posterior_member_id"].astype(str).tolist()
-            existing_next = load_prior_weights(steps[i + 1], expected_ids)
-            if bool(resampling_summary["resampled"]):
-                expected_weights = pd.Series([1.0 / len(expected_ids)] * len(expected_ids), dtype=float)
-            else:
-                event_by_member_frame = weights.copy()
-                event_by_member_frame["member_id"] = event_by_member_frame["member_id"].astype(str)
-                event_by_member = event_by_member_frame.set_index("member_id")["weight"]
-                expected_weights = pd.Series(
-                    [float(event_by_member.loc[str(source)]) for source in mapping["source_member_id"]],
-                    dtype=float,
+            weights_name = weights_csv_name(ev.variable, assim_dt)
+            wcsv = assim_dir / weights_name
+            rs_cfg = _read_resampling_from_project(cfg.project_dir)
+            algo = rs_cfg.algorithm
+            ess_thr_abs = float(rs_cfg.ess_threshold or 0.0)
+            ess_thr_ratio = rs_cfg.ess_threshold_ratio
+            station_diag_csv: Path | None = None
+            if is_station_variable(ev.variable):
+                station_diag_csv = assim_dir / station_diagnostics_csv_name(ev.variable, assim_dt)
+            if wcsv.is_file() and not cfg.overwrite:
+                logger.info(
+                    "Weights CSV already exists for {}; overwrite=False -> reusing existing weights: {}",
+                    step_name,
+                    wcsv,
                 )
-                expected_weights /= expected_weights.sum()
-            if not np.allclose(
-                existing_next["weight"].to_numpy(dtype=float),
-                expected_weights.to_numpy(dtype=float),
-            ):
-                raise RuntimeError(f"Existing next-step PF ledger does not match event ancestry: {next_weight_csv}")
-        else:
-            carry_weights_to_next_step(
-                current_step_dir=step_dir,
-                next_step_dir=steps[i + 1],
-                event_weights=weights,
-                mapping=mapping,
-                resampled=bool(resampling_summary["resampled"]),
-                source_weights=wcsv,
-                overwrite=bool(cfg.overwrite),
-            )
+                weights = load_event_weights(
+                    wcsv,
+                    project_dir=cfg.project_dir,
+                    step_dir=step_dir,
+                )
+                required_weight_columns = {
+                    "member_id",
+                    "prior_log_weight",
+                    "prior_weight",
+                    "log_likelihood",
+                    "log_weight",
+                    "weight",
+                }
+                if not required_weight_columns.issubset(weights.columns):
+                    raise RuntimeError(
+                        f"Existing weights use an incompatible pre-ledger contract: {wcsv}; "
+                        "rerun the project from a fresh copy"
+                    )
+                prior = load_prior_weights(step_dir, weights["member_id"].astype(str).tolist())
+                if not np.allclose(
+                    pd.to_numeric(weights["prior_weight"], errors="raise").to_numpy(dtype=float),
+                    prior["weight"].to_numpy(dtype=float),
+                ):
+                    raise RuntimeError(f"Existing event weights do not match the prior-weight ledger: {wcsv}")
+            else:
+                try:
+                    weights, station_diag_csv = _run_assimilation_for_event(
+                        cfg=cfg,
+                        step_dir=step_dir,
+                        roi=roi,
+                        lc_cfg=lc_cfg,
+                        assim_dir=assim_dir,
+                        ev=ev,
+                        assim_dt=assim_dt,
+                    )
+                except FileNotFoundError as exc:
+                    logger.error(
+                        "Assimilation failed for step {} at date {}: {}. "
+                        "Ensure the appropriate obs CSV exists under {}/obs for this date "
+                        "or generate it via the corresponding observer CLI.",
+                        step_name,
+                        assim_dt.strftime("%Y-%m-%d"),
+                        exc,
+                        step_dir,
+                    )
+                    raise
+                weights = combine_event_weights(weights, step_dir=step_dir)
+                n_members = len(weights)
+                threshold = (
+                    float(ess_thr_ratio) * float(n_members)
+                    if ess_thr_ratio is not None
+                    else float(ess_thr_abs)
+                )
+                posterior_ess = float(weights["posterior_ess"].iloc[0])
+                resampled = bool(threshold > 0.0 and posterior_ess < threshold)
+                weights["resampling_threshold"] = threshold
+                weights["resampling_threshold_ratio"] = ess_thr_ratio
+                weights["resampled"] = resampled
+                weights["ess_below_threshold"] = resampled
+                write_event_weights(
+                    wcsv,
+                    weights,
+                    project_dir=cfg.project_dir,
+                    step_dir=step_dir,
+                )
+                if station_diag_csv is not None:
+                    _update_station_diagnostics_weights(station_diag_csv, weights)
+                logger.info(
+                    "Wrote recursive PF weights -> {} (prior ESS={:.2f}, posterior ESS={:.2f}, threshold={:.2f}, resampled={})",
+                    wcsv,
+                    float(weights["prior_ess"].iloc[0]),
+                    posterior_ess,
+                    threshold,
+                    resampled,
+                )
 
+            # Resample to posterior
+            posterior_root = Path(step_dir) / "ensembles" / "posterior"
+            has_posterior = posterior_root.is_dir() and any(posterior_root.glob("member_*"))
+            if has_posterior and not cfg.overwrite:
+                logger.info("Posterior ensemble already exists and overwrite=False; skipping resampling.")
+            else:
+                ratio_text = f"{ess_thr_ratio:.3f}" if ess_thr_ratio is not None else "None"
+                logger.info(
+                    "Resampling to posterior ... (algorithm={} seed={} ess_thr_abs={} ess_thr_ratio={})",
+                    algo,
+                    rs_cfg.seed if rs_cfg.seed is not None else "auto",
+                    ess_thr_abs,
+                    ratio_text,
+                )
+                resampling_summary = resample_from_weights(
+                    step_dir=step_dir,
+                    source_ensemble="prior",
+                    weights_csv=wcsv,
+                    target_ensemble="posterior",
+                    seed=rs_cfg.seed,
+                    algorithm=algo,
+                    ess_threshold=ess_thr_abs,
+                    ess_threshold_ratio=ess_thr_ratio,
+                    overwrite=bool(cfg.overwrite),
+                )
+            if has_posterior and not cfg.overwrite:
+                # Re-evaluate the deterministic resampling decision and validate
+                # the existing materialization against its mapping.
+                resampling_summary = resample_from_weights(
+                    step_dir=step_dir,
+                    source_ensemble="prior",
+                    weights_csv=wcsv,
+                    target_ensemble="posterior",
+                    seed=rs_cfg.seed,
+                    algorithm=algo,
+                    ess_threshold=ess_thr_abs,
+                    ess_threshold_ratio=ess_thr_ratio,
+                    overwrite=False,
+                )
+            expected_resampled = bool(weights["resampled"].iloc[0])
+            if bool(resampling_summary["resampled"]) != expected_resampled:
+                raise RuntimeError(
+                    f"Resampling result disagrees with recorded event decision in {wcsv}"
+                )
+
+            mapping = pd.read_csv(Path(resampling_summary["indices_csv"]))
+            next_weight_csv, next_weight_manifest = prior_weight_paths(steps[i + 1])
+            if next_weight_csv.exists() != next_weight_manifest.exists():
+                raise RuntimeError(f"Incomplete next-step PF ledger in {steps[i + 1] / 'assim'}")
+            if next_weight_csv.is_file() and next_weight_manifest.is_file() and not cfg.overwrite:
+                expected_ids = mapping["posterior_member_id"].astype(str).tolist()
+                existing_next = load_prior_weights(steps[i + 1], expected_ids)
+                if bool(resampling_summary["resampled"]):
+                    expected_weights = pd.Series([1.0 / len(expected_ids)] * len(expected_ids), dtype=float)
+                else:
+                    event_by_member_frame = weights.copy()
+                    event_by_member_frame["member_id"] = event_by_member_frame["member_id"].astype(str)
+                    event_by_member = event_by_member_frame.set_index("member_id")["weight"]
+                    expected_weights = pd.Series(
+                        [float(event_by_member.loc[str(source)]) for source in mapping["source_member_id"]],
+                        dtype=float,
+                    )
+                    expected_weights /= expected_weights.sum()
+                if not np.allclose(
+                    existing_next["weight"].to_numpy(dtype=float),
+                    expected_weights.to_numpy(dtype=float),
+                ):
+                    raise RuntimeError(f"Existing next-step PF ledger does not match event ancestry: {next_weight_csv}")
+            else:
+                carry_weights_to_next_step(
+                    current_step_dir=step_dir,
+                    next_step_dir=steps[i + 1],
+                    event_weights=weights,
+                    mapping=mapping,
+                    resampled=bool(resampling_summary["resampled"]),
+                    source_weights=wcsv,
+                    overwrite=bool(cfg.overwrite),
+                )
+
+            boundary_outputs = [
+                wcsv,
+                event_weights_manifest_path(wcsv),
+                Path(resampling_summary["indices_csv"]),
+                Path(resampling_summary["manifest_json"]),
+                next_weight_csv,
+                next_weight_manifest,
+                *(Path(path) for path in resampling_summary["storage_output_paths"]),
+            ]
+            if station_diag_csv is not None:
+                boundary_outputs.append(station_diag_csv)
         # Rejuvenate posterior -> next prior
         rejuvenate_manifest = Path(steps[i + 1]) / "assim" / "rejuvenate_manifest.json"
         next_resume = rejuvenate_manifest.is_file() and not cfg.overwrite
-        boundary_outputs = [
-            wcsv,
-            event_weights_manifest_path(wcsv),
-            Path(resampling_summary["indices_csv"]),
-            Path(resampling_summary["manifest_json"]),
-            next_weight_csv,
-            next_weight_manifest,
-            *(Path(path) for path in resampling_summary["storage_output_paths"]),
-        ]
-        if station_diag_csv is not None:
-            boundary_outputs.append(station_diag_csv)
         boundary_accounting = accounting_summary_from_paths(
             completed_step=step_name,
             root=cfg.project_dir,
@@ -1134,6 +1187,8 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
             source="step_lifecycle_outputs",
         )
         step_storage_accounting = step_storage_accounting.merged(boundary_accounting)
+        if spatial:
+            step_storage_accounting = _terrain_storage_summary(step_dir, step_storage_accounting, cfg.overwrite)
         record_runtime_step_accounting(
             cfg.project_dir,
             step_name=step_name,
@@ -1227,6 +1282,8 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
             pass
     if last_step_storage_accounting is None:
         raise RuntimeError("Final step omitted its required storage accounting summary")
+    if spatial:
+        last_step_storage_accounting = _terrain_storage_summary(steps[-1], last_step_storage_accounting, cfg.overwrite)
     record_runtime_step_accounting(
         cfg.project_dir,
         step_name=last_step_storage_accounting.completed_step,

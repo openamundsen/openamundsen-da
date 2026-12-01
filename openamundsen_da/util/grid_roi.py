@@ -24,6 +24,7 @@ from rasterio.transform import from_bounds
 from openamundsen_da.io.paths import GridSlice
 from openamundsen_da.util.landcover_mask import LandcoverMaskConfig, apply_landcover_mask
 from openamundsen_da.util.roi import read_single_roi
+from openamundsen_da.util.roi_grid import SetupGridSpec
 
 
 def _crs_from_netcdf(ds: xr.Dataset) -> CRS | None:
@@ -101,11 +102,19 @@ def valid_mask(data: np.ma.MaskedArray) -> np.ndarray:
     return (~arr.mask) & np.isfinite(arr)
 
 
+def validate_model_grid(shape, transform, crs, spec: SetupGridSpec) -> None:
+    """Require model output and observation footprint arrays to describe identical cells."""
+    if (shape != (spec.rows, spec.cols) or CRS.from_user_input(crs) != CRS.from_user_input(spec.crs)
+            or not transform.almost_equals(spec.transform, precision=1e-7)):
+        raise ValueError("Model grid does not match the setup grid used for the observation footprint")
+
+
 def read_grid_slice_roi_masked_array(
     raster: Path | GridSlice,
     roi_path: Path,
     *,
     landcover_cfg: LandcoverMaskConfig | None = None,
+    expected_grid: SetupGridSpec | None = None,
 ) -> np.ma.MaskedArray:
     """Read one grid slice and return its ROI-clipped masked array.
 
@@ -141,6 +150,8 @@ def read_grid_slice_roi_masked_array(
         with src_mgr as src:
             if src.crs is None:
                 raise ValueError("Raster has no CRS; unable to align with ROI")
+            if expected_grid is not None:
+                validate_model_grid(src.shape, src.transform, src.crs, expected_grid)
             gdf, _ = read_single_roi(
                 roi_path,
                 required_field=None,
