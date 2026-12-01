@@ -1,4 +1,4 @@
-"""Prepare the next full-grid ensemble from terrain-unit particle ancestry."""
+"""Prepare gridded forcing and snow restarts from the same particle ancestry."""
 
 from __future__ import annotations
 
@@ -8,16 +8,21 @@ from pathlib import Path
 
 import pandas as pd
 
-from openamundsen_da.core.constants import RESTART_BLOCK, RESTART_STATE_PATTERN, STATE_DEFAULT_NAME
+from openamundsen_da.core.constants import MEMBER_SOURCE_POINTER, RESTART_BLOCK, RESTART_STATE_PATTERN, STATE_DEFAULT_NAME
+from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.runner import _resolve_state_file
 from openamundsen_da.core.terrain_forcing import (
-    FORCING_FILENAME, active_unit_ids, read_unit_forcing, write_unit_forcing,
+    FORCING_FILENAME, TERMINAL_FORCING_FILENAME, active_unit_ids,
+    read_terminal_forcing, read_unit_forcing, write_unit_forcing,
 )
 from openamundsen_da.io.paths import (
     default_results_dir, find_project_yaml, find_step_yaml, infer_project_dir,
-    member_dir_for_index, meteo_dir_for_member, open_loop_dir, prior_root, state_pointer_path,
+    member_dir_for_index, meteo_dir_for_member, open_loop_dir, prior_root, resolve_member_source_dir,
+    state_pointer_path,
 )
 from openamundsen_da.manifests import file_inventory, recursive_files, write_manifest_atomic
 from openamundsen_da.methods.pf.terrain_analysis import load_terrain_analysis, terrain_analysis_paths
+from openamundsen_da.methods.pf.weights import prior_weight_paths
 from openamundsen_da.terrain_units import read_terrain_unit_grid, terrain_unit_paths
 from openamundsen_da.util.meteo import filter_and_write_meteo
 
@@ -33,36 +38,81 @@ def _checkpoints(step: Path, da: dict) -> dict[str, Path]:
 def transition_inputs(setup: Path, prev_step: Path, next_step: Path, da: dict) -> list[dict]:
     project = infer_project_dir(next_step)
     checkpoints = _checkpoints(prev_step, da)
-    return file_inventory(root=setup, files=[
-        find_project_yaml(project), find_step_yaml(next_step), terrain_unit_paths(project)[0],
-        *terrain_analysis_paths(prev_step), *checkpoints.values(),
-        *(prior_root(prev_step) / member / FORCING_FILENAME for member in checkpoints if member != "open_loop"),
-    ])
+    members = [name for name in checkpoints if name != "open_loop"]
+    files = [find_project_yaml(project), find_step_yaml(next_step), *checkpoints.values()]
+    forcing_filename = FORCING_FILENAME
+    if "random_walk" in da:
+        forcing_filename = TERMINAL_FORCING_FILENAME
+        files.append(find_step_yaml(prev_step))
+    files.extend(prior_root(prev_step) / member / forcing_filename for member in members)
+    if da.get("spatial_mode") == "semi_distributed":
+        files.extend([terrain_unit_paths(project)[0], *terrain_analysis_paths(prev_step)])
+    else:
+        posterior = prev_step / "ensembles" / "posterior"
+        for name in members:
+            files.extend([posterior / name / MEMBER_SOURCE_POINTER, state_pointer_path(posterior / name)])
+        files.extend((prev_step / "assim").glob("resample_indices_*.csv"))
+        files.extend((prev_step / "assim").glob("resample_manifest_*.json"))
+        files.extend(prior_weight_paths(next_step))
+    return file_inventory(root=setup, files=files)
 
 
-def inherit_terrain_particles(
-    prev_step: Path, next_step: Path, source_meteo: Path, da: dict,
-    start: pd.Timestamp, end: pd.Timestamp,
-) -> int:
-    """Prepare neutral station forcing and a portable multi-parent restart pointer per child."""
-    project = infer_project_dir(next_step)
-    units = active_unit_ids(read_terrain_unit_grid(project))
-    analysis = load_terrain_analysis(prev_step)
-    checkpoints = _checkpoints(prev_step, da)
-    for path in checkpoints.values():
-        if not path.is_file():
-            raise FileNotFoundError(f"Missing terrain-particle checkpoint: {path}")
-    members = [member for member in checkpoints if member != "open_loop"]
+def _domain_parents(step: Path, members: list[str], checkpoints: dict[str, Path]) -> dict[str, dict[int, str]]:
+    """Use the posterior source selection produced by domain-wide resampling."""
+    prior = prior_root(step).resolve()
+    parents = {}
+    for member in members:
+        posterior = step / "ensembles" / "posterior" / member
+        selected = resolve_member_source_dir(posterior).resolve()
+        if selected.parent != prior or selected.name not in members:
+            raise ValueError(f"Missing or invalid posterior particle parent: {posterior}")
+        if state_pointer_path(posterior).is_file():
+            snow_state = _resolve_state_file(default_results_dir(posterior))
+            if snow_state != checkpoints[selected.name].resolve():
+                raise ValueError(f"Posterior snow checkpoint differs from selected particle parent: {posterior}")
+        parents[member] = {1: selected.name}
+    return parents
+
+
+def _terrain_parents(step: Path, members: list[str], units: list[int]) -> dict[str, dict[int, str]]:
+    analysis = load_terrain_analysis(step)
     keys = pd.MultiIndex.from_product([members, units], names=["member_id", "unit_id"])
     lineage = analysis.set_index(["member_id", "unit_id"])["source_member_id"]
     if not lineage.index.is_unique or len(lineage) != len(keys) or not keys.isin(lineage.index).all():
-        raise ValueError(f"Incomplete ancestry for the configured terrain units and members: {prev_step}")
+        raise ValueError(f"Incomplete ancestry for the configured terrain units and members: {step}")
     if not lineage.isin(members).all():
-        raise ValueError(f"Unknown terrain-particle parent: {prev_step}")
-    priors = {name: read_unit_forcing(prior_root(prev_step) / name, units) for name in members}
+        raise ValueError(f"Unknown terrain-particle parent: {step}")
+    return {name: lineage.loc[name].to_dict() for name in members}
 
-    # All children use the same unperturbed interpolation inputs. Apply and
-    # inherit corrections only on the grid, with no new temporal parameter draw.
+
+def inherit_forcing_particles(
+    prev_step: Path, next_step: Path, source_meteo: Path, da: dict,
+    start: pd.Timestamp, end: pd.Timestamp,
+) -> int:
+    """Prepare neutral station inputs and inherit forcing and restart state together."""
+    checkpoints = _checkpoints(prev_step, da)
+    for path in checkpoints.values():
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing particle checkpoint: {path}")
+    members = [member for member in checkpoints if member != "open_loop"]
+    local = da.get("spatial_mode") == "semi_distributed"
+    if local:
+        units = active_unit_ids(read_terrain_unit_grid(infer_project_dir(next_step)))
+        lineage = _terrain_parents(prev_step, members, units)
+    else:
+        units = [1]
+        lineage = _domain_parents(prev_step, members, checkpoints)
+
+    if "random_walk" in da:
+        previous_end = pd.Timestamp(_read_yaml_file(find_step_yaml(prev_step))["end_date"])
+        priors = {
+            name: read_terminal_forcing(prior_root(prev_step) / name, units, previous_end)
+            for name in members
+        }
+    else:
+        priors = {name: read_unit_forcing(prior_root(prev_step) / name, units) for name in members}
+
+    # The model applies each child's corrections to these neutral station inputs.
     next_open = open_loop_dir(next_step)
     next_open.mkdir(parents=True, exist_ok=True)
     station_window = meteo_dir_for_member(next_open)
@@ -76,14 +126,15 @@ def inherit_terrain_particles(
         station_dir.mkdir(parents=True, exist_ok=True)
         for src in recursive_files(station_window):
             shutil.copyfile(src, station_dir / src.name)
-        parents = lineage.loc[name]
-        write_unit_forcing(child, {unit: priors[parents.at[unit]][unit] for unit in units})
+        parents = lineage[name]
+        write_unit_forcing(child, {unit: priors[parents[unit]][unit] for unit in units})
         pointer = state_pointer_path(child)
-        write_manifest_atomic(pointer, {
-            "path": os.path.relpath(checkpoints[name], pointer.parent),
-            "unit_checkpoints": {
-                str(unit): os.path.relpath(checkpoints[parents.at[unit]], pointer.parent)
+        base_parent = name if local else parents[1]
+        restart = {"path": os.path.relpath(checkpoints[base_parent], pointer.parent)}
+        if local:
+            restart["unit_checkpoints"] = {
+                str(unit): os.path.relpath(checkpoints[parents[unit]], pointer.parent)
                 for unit in units
-            },
-        })
+            }
+        write_manifest_atomic(pointer, restart)
     return len(members)

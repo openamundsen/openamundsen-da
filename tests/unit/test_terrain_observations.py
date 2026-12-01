@@ -19,7 +19,7 @@ from openamundsen_da.core.runner import _dump_init_data, _resolve_state_file
 from openamundsen_da.core.terrain_forcing import read_unit_forcing, write_unit_forcing
 from openamundsen_da.io.paths import state_pointer_path
 from openamundsen_da.methods.pf.terrain_analysis import analyze_terrain_event
-from openamundsen_da.methods.pf.terrain_transition import inherit_terrain_particles
+from openamundsen_da.methods.pf.terrain_transition import inherit_forcing_particles
 from openamundsen_da.terrain_units import terrain_unit_paths
 from openamundsen_da.util.restart_state import restore_terrain_restart
 
@@ -166,7 +166,8 @@ def test_conservative_likelihood_on_offset_partial_pixels(tmp_path, observable):
     when = datetime(2024, 4, 2)
     meteo = tmp_path / "meteo"
     write_csv(meteo / "A.csv", [{"date": when, "temp": 270.}])
-    inherit_terrain_particles(step, second, meteo, {"prior_forcing": {"ensemble_size": 2}}, when, when)
+    da = {"spatial_mode": "semi_distributed", "prior_forcing": {"ensemble_size": 2}}
+    inherit_forcing_particles(step, second, meteo, da, when, when)
     model_path = raster.replace("2024-04-01", "2024-04-02")
     write_raster(second / "ensembles/prior/open_loop/results" / model_path, [fields["open_loop"]], transform)
     for name in members:

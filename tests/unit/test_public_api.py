@@ -449,6 +449,39 @@ def test_run_project_finalizes_manifest_then_cleans_restart_states(
     assert (project_dir / "results" / "reports" / "project_report.pdf").read_bytes() == b"refreshed-pdf"
 
 
+def test_walk_run_binds_forcing_checkpoints_and_requires_them_before_cleanup(tmp_path, monkeypatch):
+    project = _write_public_project(tmp_path)
+    config = project / "winter.yml"
+    config.write_text(config.read_text().replace("ensemble_size: 3", "ensemble_size: 1").replace(
+        "  prior_forcing:", """  random_walk:
+    interval: model
+    air_temperature: {std_24h: 0.1}
+    dew_point: {std_24h: 0}
+    precipitation: {std_24h: 0}
+    shortwave: {std_24h: 0}
+  prior_forcing:""",
+    ))
+    _mark_prepared(project)
+    member = project / "steps/step_00_init/ensembles/prior/member_001"
+    terminal = member / "terminal_forcing.json"
+
+    def fake_execute(_config):
+        result = _fake_successful_execution(project)
+        write_manifest_atomic(member / "terrain_forcing.json", {"member": member.name})
+        return result
+
+    monkeypatch.setattr("openamundsen_da.pipeline.project.run_project", fake_execute)
+    with pytest.raises(ProjectRunError, match="Missing required forcing correction.*terminal_forcing"):
+        run_project(project)
+    assert (member / "results/model_state.pickle.gz").is_file()
+    write_manifest_atomic(terminal, {"member": member.name})
+    run_project(project)
+    assert run_project(project).status is WorkflowStatus.REUSED
+    terminal.unlink()
+    with pytest.raises(ProjectRunError, match="outputs no longer match"):
+        run_project(project)
+
+
 def test_run_project_refuses_success_when_post_cleanup_ledger_is_invalid(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

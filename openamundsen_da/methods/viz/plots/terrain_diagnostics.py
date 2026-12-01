@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from openamundsen_da.io.paths import list_member_dirs, list_steps_sorted
+from openamundsen_da.io.paths import list_member_dirs, list_steps_sorted, read_step_config, resolve_member_source_dir
 from openamundsen_da.methods.pf.terrain_analysis import load_terrain_analysis, terrain_analysis_paths
 from openamundsen_da.methods.viz.common import save_figure_png
 from openamundsen_da.util.da_events import load_assimilation_events
@@ -74,31 +74,45 @@ def plot_terrain_weights(project_dir: Path, output: Path, *, backend: str = "Agg
     return output
 
 
-def plot_terrain_forcing(step: Path, output_dir: Path, *, ensemble: str, backend: str) -> Path:
-    """Plot corrections actually applied on the interpolated grid for each unit and member."""
+def plot_terrain_forcing(
+    step: Path, output_dir: Path, *, ensemble: str, backend: str, walk: bool = False, terrain: bool = True,
+) -> Path:
+    """Plot constant corrections or the terminal corrections of a forcing random walk."""
     import matplotlib
 
     matplotlib.use(backend or "Agg")
     import matplotlib.pyplot as plt
-    from openamundsen_da.core.terrain_forcing import PARAMETERS, read_unit_forcing
+    from openamundsen_da.core.terrain_forcing import PARAMETERS, read_terminal_forcing, read_unit_forcing
     from openamundsen_da.terrain_units import read_terrain_unit_grid
 
-    grid = read_terrain_unit_grid(step.parent.parent)
-    units = np.unique(grid[grid > 0]).tolist()
+    units = [1]
+    if terrain:
+        grid = read_terrain_unit_grid(step.parent.parent)
+        units = np.unique(grid[grid > 0]).tolist()
+    end = pd.Timestamp(read_step_config(step)["end_date"]) if walk else None
     records = []
-    for member in list_member_dirs(step, "prior"):
-        for unit, values in read_unit_forcing(member, units).items():
+    members = list_member_dirs(step, "prior" if terrain else ensemble)
+    for member in members:
+        source = resolve_member_source_dir(member) if ensemble == "posterior" and not terrain else member
+        rows = read_unit_forcing(source, units) if end is None else read_terminal_forcing(source, units, end)
+        for unit, values in rows.items():
             records.append(dict(unit_id=unit, member_id=member.name, **dict(zip(PARAMETERS, values, strict=True))))
     frame = pd.DataFrame(records)
-    if ensemble == "posterior":
+    if ensemble == "posterior" and terrain:
         mapping = load_terrain_analysis(step)[["unit_id", "member_id", "source_member_id"]]
         frame = mapping.merge(frame.rename(columns={"member_id": "source_member_id"}), on=["unit_id", "source_member_id"], validate="many_to_one")
     titles = ("Air temperature offset [K]", "Precipitation factor", "Dew point offset [K]", "Shortwave factor")
     fig, axes = plt.subplots(2, 2, figsize=(10, 6), layout="constrained")
     for ax, name, title in zip(axes.flat, PARAMETERS, titles, strict=True):
         _plot_matrix(fig, ax, frame.pivot(index="unit_id", columns="member_id", values=name), title)
+        if not terrain:
+            ax.set_ylabel("")
+            ax.set_yticks([0], labels=["Domain"])
+    if walk:
+        fig.suptitle(f"Forcing corrections at window end · {end:%Y-%m-%d %H:%M}")
     output_dir.mkdir(parents=True, exist_ok=True)
-    path = output_dir / f"terrain_forcing_{ensemble}.png"
+    prefix = "terrain_forcing" if terrain else "forcing_corrections"
+    path = output_dir / f"{prefix}_{ensemble}.png"
     save_figure_png(fig, path)
     plt.close(fig)
     return path
