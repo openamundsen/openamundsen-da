@@ -143,3 +143,31 @@ def test_member_resume_requires_matching_forcing_and_successful_final_time(tmp_p
     failed = runner.run_member(*args, overwrite=True)
     assert failed.status == "failed" and "did not reach" in failed.error
     assert not terminal.exists()
+
+
+def test_member_reuse_checks_warm_pointer_and_each_selected_snow_checkpoint(tmp_path):
+    project = tmp_path / "projects/demo"
+    step = project / "steps/step_01"
+    step.mkdir(parents=True)
+    source_a = project / "steps/parent_a.gz"
+    source_b = project / "steps/parent_b.gz"
+    source_a.write_bytes(b"first snow state")
+    source_b.write_bytes(b"second snow state")
+    pointer = step / "state_pointer.json"
+    ancestry = {"path": "../parent_a.gz", "unit_checkpoints": {"1": "../parent_a.gz", "2": "../parent_b.gz"}}
+    pointer.write_text(json.dumps(ancestry))
+    checkpoint = step / TERMINAL_FORCING_FILENAME
+    checkpoint.write_bytes(b"unchanged corrections")
+    forcing_files = {checkpoint.name: checkpoint}
+    manifest = step / "member_run.json"
+    snow = runner._snow_checkpoint_hashes(project, tmp_path, step, [pointer, source_a, source_a, source_b])
+    assert len(snow) == 3
+    manifest.write_text(json.dumps({
+        "status": "success", "walk_sha256": {checkpoint.name: runner.sha256_file(checkpoint)}, "snow_sha256": snow,
+    }))
+    assert runner._is_successful_run(manifest, forcing_files, project)
+    pointer.write_text(json.dumps({**ancestry, "path": "../parent_b.gz"}))
+    assert not runner._is_successful_run(manifest, forcing_files, project)
+    pointer.write_text(json.dumps(ancestry))
+    source_b.write_bytes(b"changed snow state")
+    assert not runner._is_successful_run(manifest, forcing_files, project)

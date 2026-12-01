@@ -19,7 +19,7 @@ from openamundsen_da.pipeline.cleanup import (
 )
 from openamundsen_da.pipeline.rendering import render_completion_manifest_path
 from openamundsen_da.methods.pf.resample import resample_from_weights
-from openamundsen_da.util.retention import validate_retained_consumers
+from openamundsen_da.util.retention import completed_retention_paths, validate_retained_consumers
 from openamundsen_da.util.runtime_generation import (
     ensure_runtime_generation,
     record_runtime_step_accounting,
@@ -171,6 +171,7 @@ def test_runtime_predecessor_cleanup_records_rolling_bytes_without_v5_batches(
 
     assert len(removed) == predecessor_files
     assert all(not path.exists() for path in removed)
+    assert completed_retention_paths(project) == {path.relative_to(project).as_posix() for path in removed}
     assert runtime_accounted_totals(project) == (0, 0)
     assert not (project / "results/retention_manifest.json").exists()
 
