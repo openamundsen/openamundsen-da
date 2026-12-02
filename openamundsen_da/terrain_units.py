@@ -16,10 +16,47 @@ from openamundsen_da.util.roi_grid import SetupGridSpec, read_setup_roi
 
 
 @dataclass(frozen=True)
+class SlopeClass:
+    min_deg: float
+    pool_aspects: bool
+
+
+_DEFAULT_SLOPE_CLASSES = (SlopeClass(0, True), SlopeClass(10, False), SlopeClass(30, False))
+
+
+@dataclass(frozen=True)
 class TerrainUnitConfig:
     elevation_band_m: int
     aspect_sectors: int
-    slope_classes: bool
+    slope_classes: bool | tuple[SlopeClass, ...]
+
+    @property
+    def slope_bands(self) -> tuple[SlopeClass, ...]:
+        if self.slope_classes is True:
+            return _DEFAULT_SLOPE_CLASSES
+        if self.slope_classes is False:
+            return (SlopeClass(0, False),)
+        return self.slope_classes
+
+    def slope_labels(self, *, display: bool = False) -> list[str]:
+        bands = self.slope_bands
+        labels = []
+        for i, band in enumerate(bands):
+            low = str(band.min_deg).removesuffix(".0")
+            if len(bands) == 1:
+                label = "all slopes" if display else "all"
+            elif i == len(bands) - 1:
+                label = f"≥{low}°" if display else f"ge{low}"
+            else:
+                high = str(bands[i + 1].min_deg).removesuffix(".0")
+                if i == 0:
+                    label = f"<{high}°" if display else f"lt{high}"
+                else:
+                    label = f"{low}–<{high}°" if display else f"{low}to{high}"
+            if display and band.pool_aspects:
+                label += " (aspects pooled)"
+            labels.append(label)
+        return labels
 
     @property
     def compass_sectors(self) -> tuple[str, ...]:
@@ -38,14 +75,32 @@ def terrain_unit_config(da: dict) -> TerrainUnitConfig | None:
         )
     width = section["elevation_band_m"]
     sectors = section["aspect_sectors"]
-    subdivide = section["slope_classes"]
     if type(width) is not int or width < 1:
         raise ValueError("terrain_units.elevation_band_m must be a positive integer")
     if type(sectors) is not int or sectors not in (4, 8):
         raise ValueError("terrain_units.aspect_sectors must be 4 or 8")
-    if not isinstance(subdivide, bool):
-        raise ValueError("terrain_units.slope_classes must be a boolean")
-    return TerrainUnitConfig(width, sectors, subdivide)
+    return TerrainUnitConfig(width, sectors, _parse_slope_classes(section["slope_classes"]))
+
+
+def _parse_slope_classes(value: object) -> bool | tuple[SlopeClass, ...]:
+    if isinstance(value, bool):
+        return value
+    key = "terrain_units.slope_classes"
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{key} must be a boolean or a nonempty list of slope classes")
+    bands = []
+    for i, entry in enumerate(value):
+        if not isinstance(entry, dict) or set(entry) != {"min_deg", "pool_aspects"}:
+            raise ValueError(f"{key}[{i}] requires min_deg and pool_aspects")
+        low, pool = entry["min_deg"], entry["pool_aspects"]
+        if type(low) not in (int, float) or not 0 <= low < 90:
+            raise ValueError(f"{key}[{i}].min_deg must be a number from 0 to less than 90")
+        if (i == 0 and low != 0) or (i > 0 and low <= bands[-1].min_deg):
+            raise ValueError(f"{key} lower bounds must start at 0 and increase strictly")
+        if not isinstance(pool, bool):
+            raise ValueError(f"{key}[{i}].pool_aspects must be a boolean")
+        bands.append(SlopeClass(low, pool))
+    return tuple(bands)
 
 
 def terrain_unit_paths(project_dir: Path) -> tuple[Path, Path]:
@@ -92,11 +147,12 @@ def classify_terrain_units(
     heights, angles, directions = elevation[roi], slope[roi], aspect[roi]
     if not heights.size or not np.isfinite(heights).all() or not np.isfinite(angles).all():
         raise ValueError("Terrain units require finite elevation and slope at every active cell")
-    pooled = angles < 10 if config.slope_classes else angles == 0
+    bands = config.slope_bands
+    inclination = np.digitize(angles, [band.min_deg for band in bands[1:]])
+    pooled = (angles == 0) | np.array([band.pool_aspects for band in bands])[inclination]
     if not np.isfinite(directions[~pooled]).all():
         raise ValueError("Terrain units require finite aspect in directional classes")
     band = np.floor(heights / config.elevation_band_m).astype(np.int64) * config.elevation_band_m
-    inclination = np.digitize(angles, [10, 30]) if config.slope_classes else np.zeros_like(band)
     sector = np.full_like(band, -1)
     degrees = 360 / config.aspect_sectors
     sector[~pooled] = np.floor((directions[~pooled] + degrees / 2) / degrees) % config.aspect_sectors
@@ -106,7 +162,7 @@ def classify_terrain_units(
     unit_grid = np.zeros(roi.shape, dtype=np.int32)
     unit_grid[roi] = inverse.reshape(-1) + 1
     compass = config.compass_sectors
-    slopes = ("lt10", "10to30", "ge30") if config.slope_classes else ("all",)
+    slopes = config.slope_labels()
     table = pd.DataFrame({
         "unit_id": np.arange(1, len(classes) + 1),
         "elevation_min_m": classes[:, 0],

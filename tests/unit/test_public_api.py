@@ -707,6 +707,15 @@ def test_terrain_preparation_tracks_membership_inputs_and_outputs(tmp_path: Path
         np.testing.assert_array_equal(src.read(1), roi)
     assert prepare_project(project).status is WorkflowStatus.REUSED
 
+    project_yaml.write_text(project_yaml.read_text().replace(
+        "slope_classes: true", "slope_classes: [{min_deg: 0, pool_aspects: false}, {min_deg: 15, pool_aspects: true}]",
+    ))
+    with pytest.raises(ProjectPreparationError, match="inputs differ"):
+        prepare_project(project)
+    prepare_project(project, overwrite=True)
+    assert "lt15,all" in terrain[1].read_text()
+    assert prepare_project(project).status is WorkflowStatus.REUSED
+
     # A verified preparation may own files under results before the first run.
     def stop_at_admission(*args: object) -> None:
         raise RuntimeError("reached storage admission")

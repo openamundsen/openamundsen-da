@@ -82,8 +82,9 @@ files and unit IDs.
 | `results/terrain_units/terrain_units.csv` | One row per occupied unit. Join to the raster with `unit_id`. The columns `elevation_min_m`, `elevation_max_m`, `slope_class`, `aspect_sector` and `cell_count` describe the class and its size in model cells. |
 | `results/maps/terrain_units.png` | Map of the occupied units. Its title counts distinct IDs, including IDs shared by disconnected patches. Each unit ID has a reproducible categorical color across all its patches. The default map uses fully opaque colors without hillshade. A compact note below the map gives the elevation-band width, aspect sectors and slope classes. The CSV lookup gives the class definitions. |
 
-The lookup stores slope classes as `lt10`, `10to30` and `ge30`, or `all`
-when slope subdivision is disabled. The aspect sector is a compass direction
+The lookup uses the configured slope breaks in degrees. For example, the
+standard breaks give `lt10`, `10to30` and `ge30`. A single interval or
+disabled slope subdivision gives `all`. The aspect sector is a compass direction
 or `all` when directions are pooled. Elevation bounds are in meters and the
 upper bound is exclusive.
 

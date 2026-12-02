@@ -50,7 +50,7 @@ def draw_terrain_units(ax, context: StaticContext) -> tuple[object, int]:
     project = read_yaml_mapping(find_project_yaml(context.project_dir))
     config = terrain_unit_config(project.get("data_assimilation", {}))
     if config is not None:
-        slopes = "<10° (aspects pooled), 10–<30°, ≥30°" if config.slope_classes else "none"
+        slopes = "none" if config.slope_classes is False else ", ".join(config.slope_labels(display=True))
         ax.set_xlabel(
             f"Elevation bands: {config.elevation_band_m} m · Aspect sectors: {' '.join(config.compass_sectors)}\n"
             f"Slope classes: {slopes}",
