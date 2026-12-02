@@ -427,7 +427,10 @@ def collect_project_report_summary(project_dir: Path) -> ProjectReportSummary:
     benchmark_cfg = _as_mapping(da_cfg.get("benchmark"))
 
     spatial_mode = da_cfg.get("spatial_mode", "domain_wide")
-    if spatial_mode == "semi_distributed":
+    if "random_walk" in da_cfg:
+        interval = da_cfg["random_walk"]["interval"]
+        forcing_transition = f"Forcing at restart: inherited random walk (interval: {interval})"
+    elif spatial_mode == "semi_distributed":
         forcing_transition = "Forcing at restart: inherit the selected parent's corrections per terrain unit"
     else:
         forcing_transition = (

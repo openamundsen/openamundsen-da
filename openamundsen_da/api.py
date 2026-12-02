@@ -11,7 +11,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from openamundsen_da.configuration import ProjectConfiguration, load_project_configuration
-from openamundsen_da.core.terrain_forcing import FORCING_FILENAME
+from openamundsen_da.core.terrain_forcing import FORCING_FILENAME, walk_forcing_files
 from openamundsen_da.exceptions import (
     LowDiskSpaceError,
     ProjectCleanupError,
@@ -316,6 +316,27 @@ def _required_run_outputs(config: ProjectConfiguration) -> tuple[Path, Path]:
     return compact, benchmark
 
 
+def _forcing_run_outputs(config: ProjectConfiguration) -> list[Path]:
+    """Collect particle forcing artifacts while restart states are still available."""
+    da = config.project["data_assimilation"]
+    local = da.get("spatial_mode") == "semi_distributed"
+    walking = "random_walk" in da
+    if not local and not walking:
+        return []
+    steps = list_steps_sorted(config.project_dir)
+    files = [path for step in steps[:-1] for path in terrain_analysis_paths(step)] if local else []
+    if walking:
+        checkpoints = walk_forcing_files(config.project_dir)
+        manifests = {member_run_manifest_path(path.parent) for path in checkpoints}
+        for path in [*checkpoints, *sorted(manifests)]:
+            if not path.is_file() or path.is_symlink():
+                raise ProjectRunError(f"Missing required forcing correction or member manifest: {path}")
+            files.append(path)
+    else:
+        files.extend(member / FORCING_FILENAME for step in steps for member in list_member_dirs(step, "prior"))
+    return files
+
+
 def _member_counts(project_dir: Path) -> tuple[int, int, list[dict]]:
     completed = 0
     skipped = 0
@@ -518,6 +539,7 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
     try:
         render_result = execute_project(orchestrator_config)
         compact, benchmark = _required_run_outputs(config)
+        forcing_outputs = _forcing_run_outputs(config)
         completed, skipped, members = _member_counts(config.project_dir)
         if not isinstance(render_result, RenderResult):
             raise ProjectRunError("Internal project execution did not return a RenderResult")
@@ -551,14 +573,7 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
             if path.resolve() != manifest_path.resolve()
             and (config.project_dir / "results" / "plots" / "perf").resolve() not in path.resolve().parents
         ]
-        if da.get("spatial_mode") == "semi_distributed":
-            steps = list_steps_sorted(config.project_dir)
-            for step in steps[:-1]:
-                output_files.extend(terrain_analysis_paths(step))
-            for step in steps:
-                output_files.extend(
-                    member / FORCING_FILENAME for member in list_member_dirs(step, "prior")
-                )
+        output_files.extend(forcing_outputs)
         outputs = file_inventory(root=config.setup_dir, files=output_files)
         duration = time.monotonic() - started
         manifest.update(

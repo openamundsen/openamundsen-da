@@ -27,7 +27,7 @@ def validate_restart_state(path: str | Path) -> Path:
     return path
 
 
-def restore_terrain_restart(model, grid: np.ndarray, pointer: Path, base_state: Path) -> None:
+def restore_terrain_restart(model, grid: np.ndarray, pointer: Path, base_state: Path) -> tuple[Path, ...]:
     """Restore the child's inactive cells and every active cell's full parent state."""
     data = json.loads(pointer.read_text(encoding="utf-8"))
     parents = data.get("unit_checkpoints")
@@ -42,7 +42,8 @@ def restore_terrain_restart(model, grid: np.ndarray, pointer: Path, base_state: 
     # Read each selected checkpoint once per child. Outside the modeled domain
     # retain the child's own previous values, including static terrain layers.
     expected = {category: set(model.state[category]._meta) for category in model.state.categories}
-    for path in dict.fromkeys((base_state.resolve(), *by_path)):
+    checkpoints = tuple(dict.fromkeys((base_state.resolve(), *by_path)))
+    for path in checkpoints:
         with gzip.open(path, "rb") as stream:
             state = pickle.load(stream)
         if not isinstance(state, dict) or set(state) != set(expected):
@@ -61,6 +62,7 @@ def restore_terrain_restart(model, grid: np.ndarray, pointer: Path, base_state: 
                     target[...] = values
                 else:
                     target[..., mask] = values[..., mask]
+    return checkpoints
 
 
 __all__ = ["restore_terrain_restart", "validate_restart_state"]

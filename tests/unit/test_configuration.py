@@ -101,6 +101,38 @@ def test_load_project_configuration_returns_canonical_absolute_paths(tmp_path: P
     assert config.model_grid_format == "netcdf"
 
 
+@pytest.mark.parametrize("with_legacy_block", [True, False])
+def test_random_walk_configuration_uses_setup_clock(tmp_path: Path, with_legacy_block: bool) -> None:
+    project_dir = _write_valid_project(tmp_path)
+    setup = project_dir.parent.parent / "alpine.yml"
+    setup.write_text("timestep: 3H\n" + setup.read_text())
+    path = project_dir / "winter.yml"
+    config = path.read_text().replace(
+        "data_assimilation:\n",
+        """data_assimilation:
+  random_walk:
+    interval: model
+    air_temperature: {std_24h: 0.3}
+    dew_point: {std_24h: 0}
+    precipitation: {std_24h: 0.05, centering: mean}
+    shortwave: {std_24h: 0}
+""",
+    )
+    if not with_legacy_block:
+        config = config.replace("  rejuvenation:\n    seed: 13\n", "")
+    path.write_text(config)
+    assert load_project_configuration(project_dir).project["data_assimilation"]["random_walk"]["interval"] == "model"
+
+    path.write_text(config.replace(", centering: mean", ""))
+    with pytest.raises(ProjectValidationError, match=r"random_walk.precipitation.centering"):
+        load_project_configuration(project_dir)
+
+    path.write_text(config)
+    setup.write_text(setup.read_text().replace("3H", "0h"))
+    with pytest.raises(ProjectValidationError, match="timestep must be positive"):
+        load_project_configuration(project_dir)
+
+
 def test_terrain_filter_accepts_scf_and_rejects_wet_snow_line(tmp_path: Path) -> None:
     project_dir = _write_valid_project(tmp_path)
     path = project_dir / "winter.yml"

@@ -54,6 +54,7 @@ from openamundsen_da.core.constants import (
     LOGURU_FORMAT,
 )
 from openamundsen_da.terrain_units import read_terrain_unit_grid, terrain_unit_paths
+from openamundsen_da.core.random_walk import regional_seed
 from openamundsen_da.core.terrain_forcing import FORCING_FILENAME, active_unit_ids, write_unit_forcing
 from openamundsen_da.util.stats import (
     sample_delta_rh,
@@ -102,6 +103,12 @@ class PriorParams:
     sigma_rh: float
     sigma_sw: float
     semi_distributed: bool = False
+    random_walk: bool = False
+    region_id: str | None = None
+
+    @property
+    def forcing_seed(self) -> int:
+        return regional_seed(self.random_seed, self.region_id) if self.random_walk else self.random_seed
 
 
 PRIOR_FORCING_MANIFEST = "prior_forcing_manifest.json"
@@ -126,6 +133,8 @@ def _read_prior_params(project_dir: Path) -> PriorParams:
             sigma_rh=float(da[DA_SIGMA_RH]),
             sigma_sw=float(da[DA_SIGMA_SW]),
             semi_distributed=(cfg[DA_BLOCK].get("spatial_mode") == "semi_distributed"),
+            random_walk="random_walk" in cfg[DA_BLOCK],
+            region_id=cfg[DA_BLOCK].get("forcing_region_id"),
         )
     except KeyError as e:
         missing = str(e).strip("'")
@@ -189,6 +198,7 @@ def _write_info(
     start: pd.Timestamp,
     end: pd.Timestamp,
     input_dir: Path,
+    random_walk: bool = False,
 ) -> None:
     """Write a compact INFO.txt summarizing the member perturbations and context."""
     info = member_root / "INFO.txt"
@@ -196,7 +206,7 @@ def _write_info(
         f"Member: {name}",
         f"Random seed: {seed}",
         "",
-        "Perturbations (constant per member):",
+        "Initial forcing corrections:" if random_walk else "Perturbations (constant per member):",
         f"  delta_T (additive): {delta_t:+.3f}",
         f"  precip factor f_p:  {f_p:.3f}",
         f"  delta_Td (dew point additive): {delta_rh:+.3f}",
@@ -232,6 +242,7 @@ def _build_member(
     random_seed: int,
     input_meteo_dir: Path,
     units: list[int] | None = None,
+    random_walk: bool = False,
 ) -> None:
     """Prepare station inputs and record the forcing corrections for one member."""
     meteo_dir, _ = _make_member_dirs(member_root)
@@ -257,6 +268,7 @@ def _build_member(
         start=start,
         end=end,
         input_dir=input_meteo_dir,
+        random_walk=random_walk,
     )
 
 
@@ -325,7 +337,7 @@ def validate_prior_forcing_manifest(
         "sigma_sw": params.sigma_sw,
         "rng_scheme": RNG_SCHEME,
         "event_key": step_dir.name,
-        "event_seed": keyed_seed(params.random_seed, "initial_forcing", step_dir.name),
+        "event_seed": keyed_seed(params.forcing_seed, "initial_forcing", step_dir.name),
         "window_start": start.isoformat(),
         "window_end": end.isoformat(),
     }
@@ -443,6 +455,7 @@ def build_prior_ensemble(
     # Prepare member tasks (skip existing unless overwrite)
     tasks = []
     perturbations: list[dict[str, object]] = []
+    seed = params.forcing_seed
     for i in range(1, params.ensemble_size + 1):
         member_name = f"member_{i:03d}"
         member_root = member_dir_for_index(step_dir, i)
@@ -451,20 +464,20 @@ def build_prior_ensemble(
             continue
         event_key = step_dir.name
         delta_t = sample_delta_t(
-            keyed_rng(params.random_seed, "initial_forcing", event_key, member_name, "temperature"),
+            keyed_rng(seed, "initial_forcing", event_key, member_name, "temperature"),
             params.sigma_t,
         )
         f_p = sample_precip_factor(
-            keyed_rng(params.random_seed, "initial_forcing", event_key, member_name, "precipitation"),
+            keyed_rng(seed, "initial_forcing", event_key, member_name, "precipitation"),
             params.mu_p,
             params.sigma_p,
         )
         delta_rh = sample_delta_rh(
-            keyed_rng(params.random_seed, "initial_forcing", event_key, member_name, "dew_point"),
+            keyed_rng(seed, "initial_forcing", event_key, member_name, "dew_point"),
             params.sigma_rh,
         )
         f_sw = sample_shortwave_factor(
-            keyed_rng(params.random_seed, "initial_forcing", event_key, member_name, "shortwave"),
+            keyed_rng(seed, "initial_forcing", event_key, member_name, "shortwave"),
             params.sigma_sw,
         )
         logger.info(
@@ -499,7 +512,9 @@ def build_prior_ensemble(
             source="prior_forcing_reconciliation",
         ), source="prior_forcing_reused").as_dict()
 
-    units = active_unit_ids(read_terrain_unit_grid(project_dir)) if params.semi_distributed else None
+    units = [1] if params.random_walk else None
+    if params.semi_distributed:
+        units = active_unit_ids(read_terrain_unit_grid(project_dir))
     workers = pick_max_workers(max_workers, fallback=params.ensemble_size, limit=len(tasks))
     logger.info("Building {} member(s) with max_workers={}", len(tasks), workers)
 
@@ -514,9 +529,10 @@ def build_prior_ensemble(
                 f_p=f_p,
                 delta_rh=delta_rh,
                 f_sw=f_sw,
-                random_seed=params.random_seed,
+                random_seed=seed,
                 input_meteo_dir=src_dir,
                 units=units,
+                random_walk=params.random_walk,
             )
     else:
         with cf.ProcessPoolExecutor(max_workers=workers) as ex:
@@ -531,9 +547,10 @@ def build_prior_ensemble(
                     f_p,
                     delta_rh,
                     f_sw,
-                    params.random_seed,
+                    seed,
                     src_dir,
                     units,
+                    params.random_walk,
                 ): f"member_{i:03d}"
                 for i, member_root, delta_t, f_p, delta_rh, f_sw, src_dir in tasks
             }
@@ -578,7 +595,7 @@ def build_prior_ensemble(
             "sigma_sw": params.sigma_sw,
             "rng_scheme": RNG_SCHEME,
             "event_key": step_dir.name,
-            "event_seed": keyed_seed(params.random_seed, "initial_forcing", step_dir.name),
+            "event_seed": keyed_seed(params.forcing_seed, "initial_forcing", step_dir.name),
             "window_start": start.isoformat(),
             "window_end": end.isoformat(),
             "members": perturbations,

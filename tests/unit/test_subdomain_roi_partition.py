@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import rasterio
+import yaml
 from rasterio import windows
 from rasterio.transform import from_origin
 from shapely.geometry import box
@@ -71,7 +72,16 @@ def _write_dem(path: Path) -> None:
         ds.write(arr, 1)
 
 
-def test_prepare_subdomains_fails_when_buffered_regions_overlap_on_grid(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("region_ids", "roi_buffer", "error"),
+    [
+        (["a", "b"], 80, "Rasterized sub-domain overlap detected"),
+        (["region A", "region_A"], 0, "Duplicate sub-domain id after sanitization"),
+    ],
+)
+def test_prepare_subdomains_rejects_ambiguous_leaf_partitions(
+    tmp_path: Path, region_ids: list[str], roi_buffer: int, error: str,
+) -> None:
     setup_dir = tmp_path / "setup"
     project_dir = setup_dir / "projects" / "project_2022_2023"
     env_dir = setup_dir / "env"
@@ -89,23 +99,23 @@ def test_prepare_subdomains_fails_when_buffered_regions_overlap_on_grid(tmp_path
     ).to_file(env_dir / "roi.gpkg", driver="GPKG")
 
     gpd.GeoDataFrame(
-        {"id": pd.Series(["a", "b"], dtype="object")},
+        {"id": pd.Series(region_ids, dtype="object")},
         geometry=[box(0, 0, 200, 400), box(200, 0, 400, 400)],
         crs="EPSG:25832",
     ).to_file(env_dir / "subdomains.gpkg", driver="GPKG")
 
-    try:
+    previous_result = project_dir / "results" / "existing.csv"
+    previous_result.parent.mkdir()
+    previous_result.write_text("existing output")
+    with pytest.raises(ValueError, match=error):
         prepare_subdomains(
             setup_dir=setup_dir,
             project_dir=project_dir,
             regions_path=env_dir / "subdomains.gpkg",
-            roi_buffer_m=80.0,
+            roi_buffer_m=roi_buffer,
             overwrite=True,
         )
-    except ValueError as exc:
-        assert "Rasterized sub-domain overlap detected" in str(exc)
-    else:
-        raise AssertionError("Expected ValueError for buffered overlap pixels")
+    assert previous_result.is_file()
 
 
 def test_window_union_covers_owner_pixels_outside_geometry_window() -> None:
@@ -128,7 +138,10 @@ def test_window_union_covers_owner_pixels_outside_geometry_window() -> None:
 
 
 @pytest.mark.parametrize("clip_mode", ["window", "roi-symlink"])
-def test_leaf_terrain_units_use_parent_slope_and_independent_ids(tmp_path: Path, clip_mode: str) -> None:
+@pytest.mark.parametrize("enable_walk", [True, False])
+def test_leaf_terrain_units_use_parent_slope_and_independent_ids(
+    tmp_path: Path, clip_mode: str, enable_walk: bool,
+) -> None:
     setup = tmp_path / "setup"
     project = setup / "projects" / "project_2022_2023"
     regions = setup / "env" / "subdomains.gpkg"
@@ -141,6 +154,17 @@ def test_leaf_terrain_units_use_parent_slope_and_independent_ids(tmp_path: Path,
         "data_assimilation: {}",
         "data_assimilation:\n  terrain_units: {elevation_band_m: 200, aspect_sectors: 4, slope_classes: true}",
     ))
+    if enable_walk:
+        walk = {
+            "interval": "model",
+            "air_temperature": {"std_24h": 0.1},
+            "dew_point": {"std_24h": 0},
+            "precipitation": {"std_24h": 0},
+            "shortwave": {"std_24h": 0},
+        }
+        parent = yaml.safe_load(project_yaml.read_text())
+        parent["data_assimilation"]["random_walk"] = walk
+        project_yaml.write_text(yaml.safe_dump(parent))
     dem = setup / "grids" / "dem_demo_100.asc"
     _write_dem(dem)
     with rasterio.open(dem, "r+") as src:
@@ -152,6 +176,12 @@ def test_leaf_terrain_units_use_parent_slope_and_independent_ids(tmp_path: Path,
     manifest = prepare_subdomains(setup_dir=setup, project_dir=project, regions_path=regions, clip_mode=clip_mode)
     for sid, lower in [("west", 0), ("east", 200)]:
         leaf = manifest.subdomains[sid]
+        leaf_da = yaml.safe_load(leaf.project_yaml.read_text())["data_assimilation"]
+        if enable_walk:
+            assert leaf_da["forcing_region_id"] == sid
+            assert leaf_da["random_walk"] == walk
+        else:
+            assert "forcing_region_id" not in leaf_da
         folder = leaf.project_dir / "results" / "terrain_units"
         table = pd.read_csv(folder / "terrain_units.csv")
         assert table.unit_id.tolist() == [1, 2]

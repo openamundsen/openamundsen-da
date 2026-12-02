@@ -109,6 +109,7 @@ from openamundsen_da.methods.viz.plots.ensemble_meta import load_stations_table_
 from openamundsen_da.util.station_da import station_observation_csvs
 from openamundsen_da.util.point_output import compact_point_members, load_compact_point_series
 from openamundsen_da.util.forcing_output import (
+    uses_model_side_forcing,
     compact_forcing_members,
     compact_forcing_stations,
     load_compact_forcing_series,
@@ -545,6 +546,8 @@ def plot_setup_forcing(
     if not steps:
         raise FileNotFoundError(f"No step directories found under {setup_dir / 'steps'}")
 
+    forcing_title = "Station inputs before member corrections" if uses_model_side_forcing(setup_dir) else "Setup Forcing"
+
     # Determine station files from first step with meteo
     station_files: List[str] = []
     for s in steps:
@@ -738,7 +741,7 @@ def plot_setup_forcing(
 
         # Titles, assimilation date line, and figure-level legend (de-duplicated)
         token = Path(fname).stem
-        title = f"Setup Forcing | {setup_dir.name}"
+        title = f"{forcing_title} | {setup_dir.name}"
         _base, _alt, station_label = format_station_label(token, stations_df, fallback=token)
         subtitle = station_label
         # Move title and subtitle slightly up to create more clearance

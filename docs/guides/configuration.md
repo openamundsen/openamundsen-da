@@ -286,19 +286,22 @@ Notes:
 - `data_assimilation.benchmark` does not enable or disable benchmarking; the project pipeline always runs it. This block extends the benchmark scope and controls benchmark output location and plot writing. The benchmark presentation itself is fixed and lean: one assimilation-date skill plot plus two compact summary tables.
 - `independent_variables` may currently list only the DA-supported families: `scf`, WSF (`wet_snow`), WSLA (`wet_snow_line`), `station_hs`, `station_swe`.
 - `score_station_sigma_threshold` optionally excludes high-uncertainty station rows from non-sigma-aware benchmark metrics (`CRPSS`, `NER`) while leaving sigma-aware `zSkill` unchanged. The threshold is compared against the resolved station uncertainty percent from `obs/stations/stations_da_metadata.csv`.
-- `prior_forcing.random_seed`, `resampling.seed` and `rejuvenation.seed` are
-  required non-negative scientific seeds. Random draws use stable event/member/
-  variable keys and are invariant to worker scheduling and member ordering.
+- `prior_forcing.random_seed` and `resampling.seed` are required non-negative
+  seeds. The default forcing refresh also requires `rejuvenation.seed`. With
+  `random_walk`, the prior seed drives both initialization and temporal
+  innovations. The legacy `rejuvenation` block may be omitted. Random draws
+  are reproducible across worker schedules and member orderings.
 - Each fractional observable used by `assimilation_events` requires its own
   complete `data_assimilation.likelihood.<observable>` mapping. The values shown
   above are the full contracts; missing, unknown, nonfinite or out-of-range
   likelihood settings are errors and are never replaced by defaults.
 - `prior_forcing.sigma_rh` samples an additive dew-point temperature perturbation. When station CSVs contain both `temp` and `rel_hum`, the forcing helper converts temperature and relative humidity to dew point, applies the sampled dew-point offset, caps dew point at the perturbed air temperature and recalculates `rel_hum` in `[0, 100]`. Temperature perturbations also update `rel_hum` through this dew-point transform when both columns are available.
 - `prior_forcing.sigma_sw` adds a multiplicative `sw_in` perturbation using a positive factor; it is applied only for positive daytime shortwave values, so nighttime `sw_in` remains unchanged.
-- Rejuvenation is a fresh process-noise forcing refresh, not an MCMC
-  resample-move step. It inherits omitted distribution parameters from
-  `prior_forcing`, including `mu_p`. `rebase_open_loop` is unsupported because
-  forcing is always rebuilt from the unmodified setup forcing.
+- In the default domain-wide mode, rejuvenation draws new forcing corrections
+  at event boundaries and applies them to the setup station inputs. Omitted
+  distribution parameters come from `prior_forcing`, including `mu_p`.
+  See [Forcing random walks](#forcing-random-walks) for continuous propagation
+  of inherited forcing corrections.
 - Output stream labels are derived by benchmark semantics, not by config naming alone: a configured extra family can still appear as `semi_independent` in outputs, but only from the first same-variable or sister-station assimilation date onward.
 - Land-cover mask uses `grids/lc_<domain>_<resolution>.asc` from setup-level paths and data assimilation mask classes from project YAML.
 - For SCF uncertainty:
@@ -405,6 +408,51 @@ Notes:
   Observation time is matched to the unique nearest model timestep within half
   a timestep; ties and larger offsets are rejected.
 
+### Forcing random walks
+
+Add `random_walk` under `data_assimilation` to evolve corrections within
+and across assimilation windows. The following values illustrate the YAML
+syntax. Choose innovation strengths for the forcing data and experiment.
+
+```yaml
+data_assimilation:
+  random_walk:
+    interval: model
+    air_temperature: {std_24h: 0.1}
+    dew_point: {std_24h: 0}
+    precipitation: {std_24h: 0.03, centering: mean}
+    shortwave: {std_24h: 0}
+```
+
+Specify all four variables. `prior_forcing` supplies the initial ensemble
+spread. Each `std_24h` sets the standard deviation of *subsequent*
+innovations accumulated in 24 hours, in kelvins for additive air-temperature
+and dew-point offsets or in natural-log units for positive precipitation
+and shortwave multipliers. A zero holds that variable’s inherited correction
+fixed. For each nonzero multiplicative walk, choose `centering: mean` to
+give the incremental multiplier an arithmetic mean of one, or
+`centering: median` to give it a median of one.
+
+Set `interval: model` for one update per model timestep, or specify a fixed
+physical duration such as `6h`. Each interval starts on the project clock
+anchored at initialization. Its innovation standard deviation is
+`std_24h × sqrt(interval / 24h)`. A model step includes all updates due by
+that timestamp. An observation changes weights and ancestry while the walk
+continues on its existing clock. Children inherit each selected parent’s
+terminal correction, then use their own subsequent random draws. When
+resampling is skipped, each member continues its own trajectory.
+
+The domain-wide walk applies one correction per member and variable to the
+model-timestep station inputs before spatial interpolation. Semi-distributed
+members start with one draw per variable for all their terrain units. Each
+member’s temporal innovation is shared across its units, whose inherited
+corrections can differ after local resampling. Temperature, humidity and
+precipitation corrections apply on the interpolated grid. Shortwave corrections
+apply to the computed radiation field before the longwave calculation.
+Subdomain preparation writes the leaf’s stable ID to `forcing_region_id`
+in its generated project YAML. This gives each leaf its own reproducible draws.
+The open loop always uses the original forcing.
+
 ### Terrain units
 
 Add `terrain_units` under the existing `data_assimilation` block to group
@@ -462,8 +510,8 @@ area of the domain or terrain unit after fixed exclusions. Partly observed
 cells contribute proportionally. This can change domain-wide fraction
 likelihoods and scores compared with the earlier nearest-neighbor mask.
 
-The first window uses one draw per member across its units. For subsequent
-windows, selected temperature, precipitation and humidity corrections apply
+With fixed forcing corrections, the first window uses one draw per member
+across its units. For subsequent windows, selected temperature, precipitation and humidity corrections apply
 to the interpolated grid before the model derives meteorological quantities
 and partitions rain and snow. The shortwave correction acts on terrain- and
 cloud-adjusted radiation before the longwave and energy-balance calculations.

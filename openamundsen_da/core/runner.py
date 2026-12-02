@@ -20,6 +20,8 @@ import pickle
 import sys
 import tempfile
 import time
+import numpy as np
+import pandas as pd
 import rasterio.transform as rt
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,7 +41,8 @@ from openamundsen_da.core.constants import (
     STATE_POINTER_JSON,
 )
 from openamundsen_da.util.atomic import durable_replace
-from openamundsen_da.manifests import file_inventory, recursive_files, write_manifest_atomic
+from openamundsen_da.util.retention import completed_retention_paths
+from openamundsen_da.manifests import file_inventory, recursive_files, sha256_file, write_manifest_atomic
 from openamundsen_da.util.storage_admission import (
     StorageAccountingSummary,
     accounting_summary_delta,
@@ -47,6 +50,7 @@ from openamundsen_da.util.storage_admission import (
     reused_accounting_summary,
 )
 from openamundsen.model import OpenAmundsen
+from openamundsen_da.util.observation_time import parse_model_timestep
 
 from openamundsen_da.core.config import load_merged_config
 from openamundsen_da.io.paths import (
@@ -57,10 +61,18 @@ from openamundsen_da.io.paths import (
     list_steps_sorted,
     member_run_manifest_path,
     meteo_dir_for_member,
-    state_pointer_path,
 )
 from openamundsen_da.util.restart_state import restore_terrain_restart, validate_restart_state
-from openamundsen_da.core.terrain_forcing import TerrainForcingModel
+from openamundsen_da.core.random_walk import ForcingWalk, WalkConfig, regional_seed
+from openamundsen_da.core.terrain_forcing import (
+    FORCING_FILENAME,
+    TERMINAL_FORCING_FILENAME,
+    StationWalkModel,
+    TerrainForcingModel,
+    active_unit_ids,
+    read_unit_forcing,
+    write_terminal_forcing,
+)
 from openamundsen_da.terrain_units import read_terrain_unit_grid
 
 @dataclass
@@ -212,14 +224,59 @@ def _write_manifest(path: Path, manifest: Dict[str, Any]) -> None:
     write_manifest_atomic(manifest_path, manifest)
 
 
-def _is_successful_run(manifest_path: Path) -> bool:
-    """Return True if member_run.json exists and reports status='success'."""
+def _snow_checkpoint_hashes(project_dir: Path, setup_dir: Path, step: Path, paths: list[Path]) -> dict[str, str]:
+    """Reuse a transition's digests for files that have not changed since its publication."""
+    transition = step / "assim/rejuvenate_manifest.json"
+    inventory = {}
+    published = 0
+    if transition.is_file():
+        data = json.loads(transition.read_text(encoding="utf-8"))
+        published = transition.stat().st_ctime_ns
+        inventory = {
+            row["path"]: row for row in [*data["input_inventory"], *data["output_inventory"]]
+        }
+    hashes = {}
+    for path in dict.fromkeys(path.resolve() for path in paths):
+        key = path.relative_to(project_dir.resolve()).as_posix()
+        entry = inventory.get(path.relative_to(setup_dir.resolve()).as_posix())
+        stat = path.stat()
+        if entry and stat.st_ctime_ns < published and entry["size"] == stat.st_size:
+            hashes[key] = entry["sha256"]
+        else:
+            hashes[key] = sha256_file(path)
+    return hashes
+
+
+def _snow_checkpoints_match(project_dir: Path, recorded: dict[str, str]) -> bool:
+    """Verify snow-state identities, including files retired by compact retention."""
+    missing = set()
+    root = project_dir.resolve()
+    for relative, digest in recorded.items():
+        path = root / relative
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            return False
+        if not path.exists():
+            missing.add(relative)
+        elif sha256_file(path) != digest:
+            return False
+    return not missing or missing <= completed_retention_paths(project_dir)
+
+
+def _is_successful_run(manifest_path: Path, walk_files: dict[str, Path], project_dir: Path) -> bool:
+    """Require a successful run and an intact forcing checkpoint in walk mode."""
     if not manifest_path.is_file():
         return False
     try:
         with manifest_path.open("r", encoding="utf-8") as f:
             data = json.load(f)
-        return str(data.get("status", "")).lower() == "success"
+        if str(data.get("status", "")).lower() != "success":
+            return False
+        if walk_files:
+            return (
+                data.get("walk_sha256") == {name: sha256_file(path) for name, path in walk_files.items()}
+                and _snow_checkpoints_match(project_dir, data["snow_sha256"])
+            )
+        return "walk_sha256" not in data
     except Exception:
         # Corrupt or unreadable manifest -> treat as not successfully completed.
         return False
@@ -235,6 +292,9 @@ def _member_storage_accounting(
 ) -> dict[str, Any]:
     """Return producer-owned byte counts for one completed member run."""
     files = recursive_files(results_dir)
+    terminal = member_dir / TERMINAL_FORCING_FILENAME
+    if terminal.is_file():
+        files.append(terminal)
     manifest_path = member_run_manifest_path(member_dir)
     if manifest_path.is_file():
         files.append(manifest_path)
@@ -289,23 +349,22 @@ def run_member(
     log_dir = member_dir / MEMBER_LOG_REL[0]
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = log_dir / MEMBER_LOG_REL[1]
-    old_stderr = sys.stderr
-    log_handle = log_file.open("a", encoding="utf-8")
-    sys.stderr = log_handle
-    try:
-        logger.remove()
-        logger.add(sys.stderr, level=(log_level or "INFO"), colorize=True, format=LOGURU_FORMAT)
-    except Exception:
-        # If Loguru reconfiguration fails, continue with default stderr
-        pass
-
-    # Step 6: Change to setup root (OA expects relative paths from here)
-    os.chdir(setup_dir)
+    cfg_yaml = _read_yaml_file(project_yaml)
+    da_cfg = cfg_yaml.get(DA_BLOCK, {})
+    walking = member_name != "open_loop" and "random_walk" in da_cfg
+    terminal_path = member_dir / TERMINAL_FORCING_FILENAME
+    walk_files = {
+        "setup_yaml": setup_yaml,
+        "project_yaml": project_yaml,
+        "step_yaml": step_yaml,
+        FORCING_FILENAME: member_dir / FORCING_FILENAME,
+        TERMINAL_FORCING_FILENAME: terminal_path,
+    } if walking else {}
 
     # Step 7: Skip only if a previous run is clearly completed and overwrite is not requested.
     # Rationale: prior_forcing may create empty results/ dirs and manifests start as
     # 'starting'; we only trust status='success' as a signal to skip.
-    if results_dir.exists() and _is_successful_run(manifest_path) and not overwrite:
+    if results_dir.exists() and not overwrite and _is_successful_run(manifest_path, walk_files, project_dir):
         logger.info(f"[{member_name}] Results already exist -> skipping (use --overwrite to rerun)")
         try:
             existing = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -343,6 +402,19 @@ def run_member(
         )
     )
 
+    old_stderr = sys.stderr
+    log_handle = log_file.open("a", encoding="utf-8")
+    sys.stderr = log_handle
+    try:
+        logger.remove()
+        logger.add(sys.stderr, level=(log_level or "INFO"), colorize=True, format=LOGURU_FORMAT)
+    except Exception:
+        # If Loguru reconfiguration fails, continue with default stderr
+        pass
+
+    # Step 6: Change to setup root (OA expects relative paths from here)
+    os.chdir(setup_dir)
+
     # Step 8: Initialize manifest and timing
     start = time.time()
     manifest: Dict[str, Any] = {
@@ -364,19 +436,10 @@ def run_member(
         # - step_00*: always cold start; always dump state
         # - later steps: always warm start; always dump state
         # Setup flags are ignored to avoid ambiguity.
-        cfg_yaml = _read_yaml_file(project_yaml)
-        da_cfg = (cfg_yaml.get(DA_BLOCK) or {}) if isinstance(cfg_yaml, dict) else {}
+        terminal_path.unlink(missing_ok=True)
         rs_cfg = (da_cfg.get(RESTART_BLOCK) or {}) if isinstance(da_cfg, dict) else {}
-        step_name = step_dir.name
-        is_first_step = str(step_name).startswith("step_00")
-        if is_first_step:
-            do_restart = False
-            do_dump = True
-            patt = (state_pattern if state_pattern is not None else (rs_cfg.get(RESTART_STATE_PATTERN) or STATE_DEFAULT_NAME))
-        else:
-            do_restart = True
-            do_dump = True
-            patt = (state_pattern if state_pattern is not None else (rs_cfg.get(RESTART_STATE_PATTERN) or STATE_DEFAULT_NAME))
+        do_restart = not step_dir.name.startswith("step_00")
+        patt = state_pattern or rs_cfg.get(RESTART_STATE_PATTERN) or STATE_DEFAULT_NAME
 
         cfg = load_merged_config(
             setup_yaml, project_yaml, step_yaml,
@@ -389,35 +452,62 @@ def run_member(
 
         logger.info(f"[{member_name}] Initializing model")
         local = da_cfg.get("spatial_mode") == "semi_distributed" and member_name != "open_loop"
-        model = TerrainForcingModel(cfg) if local else OpenAmundsen(cfg)
+        unit_grid = read_terrain_unit_grid(project_dir) if local else None
+        walk = None
+        if walking:
+            units = active_unit_ids(unit_grid) if local else [1]
+            rows = read_unit_forcing(member_dir, units)
+            timestep = parse_model_timestep(cfg.timestep)
+            origin = pd.Timestamp(cfg_yaml["start_date"])
+            checkpoint = cfg.start_date - timestep if do_restart else origin
+            walk = ForcingWalk(
+                WalkConfig.parse(da_cfg["random_walk"], timestep),
+                regional_seed(da_cfg["prior_forcing"]["random_seed"], da_cfg.get("forcing_region_id")),
+                member_name, origin, checkpoint, np.array([rows[unit] for unit in units]),
+            )
+        if local:
+            model = TerrainForcingModel(cfg)
+        elif walk is not None:
+            model = StationWalkModel(cfg, walk)
+        else:
+            model = OpenAmundsen(cfg)
         model.initialize()
         if local:
-            unit_grid = read_terrain_unit_grid(project_dir)
-            model.set_unit_forcing(unit_grid, member_dir)
+            model.set_unit_forcing(unit_grid, member_dir, walk)
         # Warm start (strict for steps >= 01): copy state via member-root pointer
+        snow_files = []
         if do_restart:
+            pointer = _restart_pointer(results_dir)
             state_file = _resolve_state_file(results_dir)
             if state_file is None:
                 raise RuntimeError(f"Warm start required but state pointer missing/invalid under {results_dir.parent}")
+            snow_files.append(pointer)
             if local:
-                restore_terrain_restart(model, unit_grid, state_pointer_path(member_dir), state_file)
+                snow_files.extend(restore_terrain_restart(model, unit_grid, pointer, state_file))
             else:
                 _copy_state_vars_from_init_file(state_file, model)
+                snow_files.append(state_file)
             logger.info(f"[{member_name}] Loaded state from {state_file}")
         logger.info(f"[{member_name}] Running model")
         model.run()
         # A successor cannot be propagated unless this checkpoint exists and is
         # readable. The final step still attempts a dump for compatibility, but
         # its failure does not invalidate otherwise complete scientific output.
-        if do_dump:
-            out_name = _state_output_name(patt)
-            if _save_state_dump(
-                model,
-                results_dir / out_name,
-                required=_step_has_successor(project_dir, step_dir),
-                member_name=member_name,
-            ):
-                logger.info(f"[{member_name}] Saved state to {out_name}")
+        out_name = _state_output_name(patt)
+        if _save_state_dump(
+            model,
+            results_dir / out_name,
+            required=_step_has_successor(project_dir, step_dir),
+            member_name=member_name,
+        ):
+            snow_files.append(results_dir / out_name)
+            logger.info(f"[{member_name}] Saved state to {out_name}")
+        if walk is not None:
+            if model.date != cfg.end_date:
+                raise RuntimeError(f"Model did not reach forcing checkpoint at {cfg.end_date}")
+            manifest["snow_sha256"] = _snow_checkpoint_hashes(project_dir, setup_dir, step_dir, snow_files)
+            write_terminal_forcing(member_dir, units, model.date, walk)
+            manifest["walk_sha256"] = {name: sha256_file(path) for name, path in walk_files.items()}
 
         dur = time.time() - start
         manifest.update({
@@ -520,6 +610,11 @@ def _save_state_dump(
     return True
 
 
+def _restart_pointer(results_dir: Path) -> Path | None:
+    pointers = (results_dir / STATE_POINTER_JSON, results_dir.parent / STATE_POINTER_JSON)
+    return next((path for path in pointers if path.is_file()), None)
+
+
 def _resolve_state_file(results_dir: Path) -> Path | None:
     """Resolve restart state from the layout-owned pointer."""
     def _find_setup_dir(p: Path) -> Path | None:
@@ -551,11 +646,7 @@ def _resolve_state_file(results_dir: Path) -> Path | None:
 
     try:
         import json
-        pointers = (
-            results_dir / STATE_POINTER_JSON,
-            results_dir.parent / STATE_POINTER_JSON,
-        )
-        root_ptr = next((path for path in pointers if path.is_file()), None)
+        root_ptr = _restart_pointer(results_dir)
         if root_ptr is None:
             return None
         d = json.loads(root_ptr.read_text(encoding="utf-8")) or {}

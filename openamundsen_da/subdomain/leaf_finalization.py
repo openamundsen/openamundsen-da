@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+from openamundsen_da.core.terrain_forcing import walk_forcing_files
 from openamundsen_da.io.paths import (
     project_ensemble_forcing_path,
     project_ensemble_points_path,
@@ -73,6 +74,7 @@ def _leaf_parent_support_files(subdomain: SubdomainMeta) -> tuple[Path, ...]:
         project_dir / "results" / "grids" / "da_output_grids.nc",
         project_plots_maps_collection_pdf_path(project_dir),
         validate_render_completion(project_dir),
+        *walk_forcing_files(project_dir),
     ]
     if output_retention_mode(project_dir) == "compact":
         required.extend(

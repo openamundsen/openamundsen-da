@@ -15,6 +15,7 @@ from openamundsen_da.core.constants import (
     STATE_POINTER_JSON,
 )
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.terrain_forcing import walk_forcing_files
 from openamundsen_da.io.paths import (
     default_results_dir,
     find_project_yaml,
@@ -588,6 +589,7 @@ def runtime_retained_consumers(project_dir: str | Path) -> tuple[Path, ...]:
         project_dir / "results" / "points" / "ensemble_points.nc",
         project_dir / "results" / "forcing" / "ensemble_forcing.nc",
         validate_render_completion(project_dir),
+        *walk_forcing_files(project_dir),
     ]
     map_support = project_dir / "results" / "grids" / "da_map_support.nc"
     if map_support.is_file():
