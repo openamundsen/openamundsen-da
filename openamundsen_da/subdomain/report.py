@@ -13,10 +13,13 @@ import pandas as pd
 from loguru import logger
 
 from openamundsen_da.io.paths import list_steps_sorted
+from openamundsen_da.manifests import load_manifest
+from openamundsen_da.methods.pf.terrain_analysis import load_terrain_analysis, terrain_analysis_paths
 from openamundsen_da.subdomain.manifest import SubdomainManifest
 from openamundsen_da.util.da_events import load_assimilation_events
 from openamundsen_da.util.run_mode import ensure_run_mode
 from openamundsen_da.util.stats import effective_sample_size
+from openamundsen_da.util.terrain_weights import uses_terrain_weights
 
 _WEIGHTS_RE = re.compile(r"weights_(?P<variable>.+)_(?P<date>\d{8})\.csv$", re.IGNORECASE)
 
@@ -62,36 +65,57 @@ def _first_numeric(series: pd.Series | None) -> float:
 
 def _subdomain_assimilation_stats(subdomain_id: str, project_dir: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    terrain = uses_terrain_weights(project_dir)
     for step_dir in list_steps_sorted(project_dir):
         assim_dir = step_dir / "assim"
         if not assim_dir.is_dir():
             continue
-        for weights_csv in sorted(assim_dir.glob("weights_*_*.csv")):
-            m = _WEIGHTS_RE.match(weights_csv.name)
-            if not m:
+        analysis, evidence, manifest = terrain_analysis_paths(step_dir)
+        groups = []
+        if terrain:
+            if not manifest.is_file():
                 continue
-            try:
-                df = pd.read_csv(weights_csv)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Could not read weights CSV {}: {}", weights_csv, exc)
-                continue
-            if "weight" not in df.columns:
-                logger.warning("Skipping weights CSV without 'weight' column: {}", weights_csv)
-                continue
+            frame = load_terrain_analysis(step_dir)
+            date_iso, variable = load_manifest(manifest)["event_key"].split(":", 1)
+            evidence_df = pd.read_csv(evidence, dtype={"member_id": str})
+            if "sigma" in evidence_df:
+                frame = frame.merge(evidence_df[["unit_id", "member_id", "sigma"]], on=["unit_id", "member_id"],
+                                    validate="one_to_one")
+            for unit_id, group in frame.groupby("unit_id"):
+                decision = {
+                    "unit_id": unit_id, "accepted": bool(group["accepted"].iloc[0]),
+                    "reason": group["reason"].iloc[0],
+                }
+                groups.append((analysis, date_iso, variable, decision, group))
+        else:
+            for weights_csv in sorted(assim_dir.glob("weights_*_*.csv")):
+                match = _WEIGHTS_RE.match(weights_csv.name)
+                if not match:
+                    continue
+                try:
+                    df = pd.read_csv(weights_csv)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Could not read weights CSV {}: {}", weights_csv, exc)
+                    continue
+                if "weight" not in df.columns:
+                    logger.warning("Skipping weights CSV without 'weight' column: {}", weights_csv)
+                    continue
+                date_iso = datetime.strptime(match.group("date"), "%Y%m%d").date().isoformat()
+                groups.append((weights_csv, date_iso, match.group("variable"), {}, df))
+        for weights_csv, date_iso, variable, unit, df in groups:
             w = _normalize_weights(pd.to_numeric(df["weight"], errors="coerce").to_numpy(dtype=np.float64))
             if w.size == 0:
                 logger.warning("Skipping weights CSV with no valid positive weights: {}", weights_csv)
                 continue
             ess = float(effective_sample_size(w))
             n_members = int(w.size)
-            date_txt = m.group("date")
-            date_iso = datetime.strptime(date_txt, "%Y%m%d").date().isoformat()
             rows.append(
                 {
                     "subdomain_id": subdomain_id,
                     "step": step_dir.name,
                     "date": date_iso,
-                    "variable": str(m.group("variable")),
+                    "variable": variable,
+                    **unit,
                     "n_members": n_members,
                     "ess": ess,
                     "ess_norm": float(ess / n_members),
@@ -163,23 +187,33 @@ def write_subdomain_reports(
 
     stats_path = out_base / "subdomain_assimilation_stats.csv"
     if stat_rows:
-        stats_df = pd.DataFrame(stat_rows).sort_values(["subdomain_id", "date", "variable", "step"])
+        stats_df = pd.DataFrame(stat_rows)
+        group_columns = ["subdomain_id", "unit_id"] if "unit_id" in stats_df else ["subdomain_id"]
+        stats_df = stats_df.sort_values([*group_columns, "date", "variable", "step"])
         stats_df.to_csv(stats_path, index=False)
         logger.info("Wrote {}", stats_path)
         outputs["assimilation_stats"] = stats_path
 
-        agg_df = (
-            stats_df.groupby("subdomain_id", as_index=False)
+        event_counts = stats_df.drop_duplicates(["subdomain_id", "date", "variable"]).groupby("subdomain_id").size()
+        counts = event_counts.to_frame("events_count")
+        weight_rows = stats_df
+        if "unit_id" in stats_df:
+            local = stats_df["unit_id"].notna()
+            decisions = stats_df.loc[local].groupby("subdomain_id")["accepted"]
+            counts["accepted_unit_updates"] = decisions.sum()
+            counts["rejected_unit_updates"] = decisions.count() - counts["accepted_unit_updates"]
+            weight_rows = stats_df.loc[~local | stats_df["accepted"].eq(True)]
+        weight_summary = (
+            weight_rows.groupby("subdomain_id")
             .agg(
-                events_count=("ess_norm", "count"),
                 ess_norm_mean=("ess_norm", "mean"),
                 ess_norm_min=("ess_norm", "min"),
                 ess_norm_p10=("ess_norm", _p10),
                 max_weight_mean=("max_weight", "mean"),
                 max_weight_max=("max_weight", "max"),
             )
-            .sort_values("subdomain_id")
         )
+        agg_df = counts.join(weight_summary).sort_index().reset_index()
         agg_path = out_base / "subdomain_assimilation_aggregate.csv"
         agg_df.to_csv(agg_path, index=False)
         logger.info("Wrote {}", agg_path)

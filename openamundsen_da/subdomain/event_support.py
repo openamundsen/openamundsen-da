@@ -7,10 +7,14 @@ from pathlib import Path
 
 import pandas as pd
 
+from openamundsen_da.io.paths import find_project_yaml
+from openamundsen_da.manifests import load_manifest
+from openamundsen_da.methods.pf.terrain_analysis import load_terrain_analysis, terrain_analysis_paths
 from openamundsen_da.subdomain.manifest import SubdomainManifest, SubdomainMeta
 from openamundsen_da.util.da_events import AssimilationEvent, load_assimilation_events
-from openamundsen_da.util.da_observables import weights_csv_name
+from openamundsen_da.util.da_observables import station_selection_csv_name, weights_csv_name
 from openamundsen_da.util.ts import parse_datetime_opt
+from openamundsen_da.util.yaml_utils import read_yaml_mapping
 
 
 class SubdomainEventSupportError(RuntimeError):
@@ -60,18 +64,52 @@ def _event_time(project_yaml: Path, event: AssimilationEvent) -> str:
     return datetime.combine(event.date, start.time()).isoformat(sep=" ")
 
 
-def _weight_artifact(subdomain: SubdomainMeta, event: AssimilationEvent) -> Path:
-    filename = weights_csv_name(
-        event.variable,
-        datetime.combine(event.date, datetime.min.time()),
-    )
-    matches = sorted((subdomain.project_dir / "steps").glob(f"step_*/assim/{filename}"))
-    if len(matches) != 1:
-        raise SubdomainEventSupportError(
-            f"Supporting leaf {subdomain.id} must contain exactly one weights artifact for "
-            f"{event.date.isoformat()} {event.variable}; found {len(matches)} ({filename})"
-        )
-    return matches[0]
+def leaf_event_artifacts(subdomain: SubdomainMeta, events: list[AssimilationEvent]) -> list[Path]:
+    """Resolve the native, retained evidence for every scheduled leaf analysis."""
+    if not events:
+        return []
+    project = Path(subdomain.project_dir)
+    da = read_yaml_mapping(find_project_yaml(project)).get("data_assimilation") or {}
+    steps = project / "steps"
+    terrain = da.get("spatial_mode") == "semi_distributed"
+    terrain_steps: dict[str, list[Path]] = {}
+    if terrain:
+        for path in sorted(steps.glob("step_*/assim/terrain_analysis_manifest.json")):
+            manifest = load_manifest(path)
+            event_key = (manifest or {}).get("event_key")
+            if not isinstance(event_key, str) or not event_key:
+                raise SubdomainEventSupportError(f"Missing terrain analysis event identity in {path}")
+            terrain_steps.setdefault(event_key, []).append(path.parent.parent)
+
+    required = []
+    for event in events:
+        if terrain:
+            matches = terrain_steps.get(f"{event.date}:{event.variable}", [])
+        else:
+            filename = weights_csv_name(event.variable, datetime.combine(event.date, datetime.min.time()))
+            matches = sorted(steps.glob(f"step_*/assim/{filename}"))
+        if len(matches) != 1:
+            raise SubdomainEventSupportError(
+                f"Supporting leaf {subdomain.id} must contain exactly one weights artifact for "
+                f"{event.date.isoformat()} {event.variable}; found {len(matches)}"
+            )
+        if terrain:
+            step = matches[0]
+            try:
+                load_terrain_analysis(step)
+            except (ValueError, FileNotFoundError) as exc:
+                raise SubdomainEventSupportError(f"Invalid terrain analysis for leaf {subdomain.id}: {exc}") from exc
+            required.extend(terrain_analysis_paths(step))
+            if event.variable == "station_hs" and "transfer" in da.get("station", {}):
+                selection = step / "assim" / station_selection_csv_name(event.date)
+                if not selection.is_file():
+                    raise SubdomainEventSupportError(
+                        f"Missing station transfer selection for leaf {subdomain.id}: {selection}"
+                    )
+                required.append(selection)
+        else:
+            required.extend(matches)
+    return required
 
 
 def resolve_subdomain_event_plan(
@@ -116,6 +154,9 @@ def resolve_subdomain_event_plan(
                 f"Leaf {subdomain_id} records dropped events absent from the top-level schedule: {extra_dropped}"
             )
 
+        if require_artifacts:
+            leaf_event_artifacts(subdomain, leaf_events)
+
         for key, top_event in top_by_key.items():
             kept_event = leaf_by_key.get(key)
             dropped = dropped_by_key.get(key)
@@ -129,8 +170,6 @@ def resolve_subdomain_event_plan(
                         f"Leaf {subdomain_id} product mismatch for {key[0]} {key[1]}: "
                         f"{kept_event.product!r} != {top_event.product!r}"
                     )
-                if require_artifacts:
-                    _weight_artifact(subdomain, kept_event)
                 support_counts[key] += 1
                 row: dict[str, object] = {
                     "subdomain_id": subdomain_id,
@@ -195,4 +234,5 @@ def resolve_subdomain_event_plan(
 __all__ = [
     "SubdomainEventSupportError",
     "resolve_subdomain_event_plan",
+    "leaf_event_artifacts",
 ]

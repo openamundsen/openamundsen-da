@@ -137,6 +137,7 @@ from openamundsen_da.util.da_output import (
 )
 from openamundsen_da.util.da_observables import (
     station_diagnostics_csv_name,
+    station_selection_csv_name,
     weights_csv_name,
 )
 
@@ -1013,7 +1014,7 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
             boundary_outputs = list(terrain_analysis_paths(step_dir))
             wcsv = boundary_outputs[0]
             if transfer_diagnostics is not None:
-                selection_csv = assim_dir / f"station_selection_{assim_dt:%Y%m%d}.csv"
+                selection_csv = assim_dir / station_selection_csv_name(assim_dt)
                 transfer_diagnostics.to_csv(selection_csv, index=False)
                 boundary_outputs.append(selection_csv)
             if station_diag_csv is not None:

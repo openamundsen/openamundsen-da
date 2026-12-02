@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 
@@ -76,6 +76,11 @@ def station_diagnostics_csv_name(variable: str, dt: datetime) -> str:
     if spec.station_diagnostics_prefix is None:
         raise ValueError(f"Observable does not produce station diagnostics: {variable!r}")
     return f"{spec.station_diagnostics_prefix}_{dt.strftime('%Y%m%d')}.csv"
+
+
+def station_selection_csv_name(event_date: date) -> str:
+    """Return the per-unit station selection filename for a snow-depth update."""
+    return f"station_selection_{event_date:%Y%m%d}.csv"
 
 
 def station_diagnostics_glob_pattern(variable: str) -> str:
