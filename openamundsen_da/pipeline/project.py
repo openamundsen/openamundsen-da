@@ -517,11 +517,13 @@ def _storage_summary(value: object) -> StorageAccountingSummary:
     return StorageAccountingSummary.from_dict(value)
 
 
-def _terrain_storage_summary(step_dir: Path, summary: StorageAccountingSummary, overwrite: bool):
+def _saved_storage_summary(
+    step_dir: Path, summary: StorageAccountingSummary, overwrite: bool, filename: str,
+):
     """Replay the same admission payload after validated model outputs are reused."""
     from openamundsen_da.manifests import load_manifest, write_manifest_atomic
 
-    path = step_dir / "assim" / "terrain_storage_accounting.json"
+    path = step_dir / "assim" / filename
     existing = load_manifest(path)
     if existing is not None and not overwrite:
         result = _storage_summary(existing)
@@ -725,7 +727,13 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
     initial_members = list_member_dirs(steps[0] / "ensembles", "prior")
     if not initial_members:
         raise RuntimeError(f"No prior members available for PF initialization in {steps[0]}")
-    spatial = project_config.project["data_assimilation"].get("spatial_mode") == "semi_distributed"
+    da = project_config.project["data_assimilation"]
+    spatial = da.get("spatial_mode") == "semi_distributed"
+    accounting_filename = None
+    if spatial:
+        accounting_filename = "terrain_storage_accounting.json"
+    elif "random_walk" in da:
+        accounting_filename = "walk_storage_accounting.json"
     unit_grid = read_terrain_unit_grid(cfg.project_dir) if spatial else None
     if not spatial:
         initial_weight_csv, initial_weight_manifest = prior_weight_paths(steps[0])
@@ -1187,8 +1195,10 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
             source="step_lifecycle_outputs",
         )
         step_storage_accounting = step_storage_accounting.merged(boundary_accounting)
-        if spatial:
-            step_storage_accounting = _terrain_storage_summary(step_dir, step_storage_accounting, cfg.overwrite)
+        if accounting_filename:
+            step_storage_accounting = _saved_storage_summary(
+                step_dir, step_storage_accounting, cfg.overwrite, accounting_filename,
+            )
         record_runtime_step_accounting(
             cfg.project_dir,
             step_name=step_name,
@@ -1282,8 +1292,10 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
             pass
     if last_step_storage_accounting is None:
         raise RuntimeError("Final step omitted its required storage accounting summary")
-    if spatial:
-        last_step_storage_accounting = _terrain_storage_summary(steps[-1], last_step_storage_accounting, cfg.overwrite)
+    if accounting_filename:
+        last_step_storage_accounting = _saved_storage_summary(
+            steps[-1], last_step_storage_accounting, cfg.overwrite, accounting_filename,
+        )
     record_runtime_step_accounting(
         cfg.project_dir,
         step_name=last_step_storage_accounting.completed_step,

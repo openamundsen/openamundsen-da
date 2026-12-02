@@ -22,6 +22,7 @@ from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
+from openamundsen_da.configuration import validate_random_walk
 from openamundsen_da.io.paths import (
     abspath_relative_to,
     find_plain_setup_yaml,
@@ -746,6 +747,11 @@ def prepare_subdomains(
         project_yaml = find_project_yaml(project_dir)
         project_cfg = read_yaml_mapping(project_yaml, error_cls=ValueError, context="Project YAML root")
 
+    da = project_cfg.get("data_assimilation") or {}
+    validate_random_walk(da, setup_cfg)
+    if "forcing_region_id" in da:
+        raise ValueError("Subdomain preparation assigns forcing_region_id from each region ID")
+
     grid_buffer_m = float(grid_buffer_m if grid_buffer_m is not None else 0.0)
     station_buffer_m = float(station_buffer_m)
     roi_buffer_m = float(roi_buffer_m)
@@ -825,17 +831,6 @@ def prepare_subdomains(
         subdomain_root = (Path(subdomain_root) if subdomain_root else (project_dir / "subdomains")).resolve()
         manifest_project_dir = project_dir
         project_name = project_dir.name
-    if overwrite:
-        derived_dirs = (
-            (subdomain_root,)
-            if model_mode
-            else (subdomain_root, project_dir / "results", project_dir / "plots")
-        )
-        for derived_dir in derived_dirs:
-            if derived_dir.is_dir():
-                shutil.rmtree(derived_dir)
-    subdomain_root.mkdir(parents=True, exist_ok=True)
-
     lc_path = _find_grid(grids_dir, "lc", domain, resolution)
     svf_path = _find_grid(grids_dir, "svf", domain, resolution)
     srf_path = _find_grid(grids_dir, "srf", domain, resolution)
@@ -936,7 +931,18 @@ def prepare_subdomains(
             "Ensure regions fully cover the setup ROI."
         )
 
-    terrain_config = terrain_unit_config(project_cfg.get("data_assimilation") or {})
+    if overwrite:
+        derived_dirs = (
+            (subdomain_root,)
+            if model_mode
+            else (subdomain_root, project_dir / "results", project_dir / "plots")
+        )
+        for derived_dir in derived_dirs:
+            if derived_dir.is_dir():
+                shutil.rmtree(derived_dir)
+    subdomain_root.mkdir(parents=True, exist_ok=True)
+
+    terrain_config = terrain_unit_config(da)
     terrain = terrain_attributes(roi_spec) if terrain_config else None
     terrain_outputs: list[Path] = []
     for entry in entries:
@@ -1041,6 +1047,9 @@ def prepare_subdomains(
         )
         sub_project_yaml = sub_setup_yaml if model_mode else _copy_project_dir(project_dir, project_out)
         if not model_mode:
+            if "random_walk" in da:
+                leaf_cfg = {**project_cfg, "data_assimilation": {**da, "forcing_region_id": clean_id}}
+                sub_project_yaml.write_text(_to_yaml_text(leaf_cfg), encoding="utf-8")
             _copy_project_support_inputs(
                 source_setup_dir=setup_dir,
                 target_setup_dir=sub_setup_dir,

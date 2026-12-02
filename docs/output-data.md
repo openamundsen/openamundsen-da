@@ -96,8 +96,8 @@ and posterior weights, local ESS, the resampling decision, the selected
 `source_member_id` for each child and its next-window weight. Integrity hashes
 in `terrain_analysis_manifest.json` link successive updates.
 
-Each prior member's `terrain_forcing.json` records the corrections applied
-on the grid. Station forcing files in this mode contain the common inputs
+Each prior member's `terrain_forcing.json` records its initial corrections for
+the window. Station forcing files in this mode contain the common inputs
 before interpolation. Grid means use each cell's terrain-unit weights.
 Station scores use the weights of the station's unit. Satellite assimilation-fit
 scores use the valid observation footprint of each accepted unit. Domain-wide
@@ -117,10 +117,23 @@ Every step stores `assim/prior_weights.csv` with `member_id`, `log_weight` and
 the configuration, observation/model inputs and ledger ancestry.
 
 Resampling indices and manifests distinguish a mirrored posterior from an
-actual systematic resample. `rejuvenate_manifest.json` records the `keyed-v1`
+actual systematic resample. In the default domain-wide mode,
+`rejuvenate_manifest.json` records the `keyed-v1`
 RNG contract, configured seed and event-specific perturbations. Incomplete old
 chains without these contracts remain readable but cannot resume under the
 corrected method.
+
+With a forcing random walk, each prior member stores its window’s initial
+corrections in `terrain_forcing.json` and the corrections at its final model
+timestamp in `terminal_forcing.json`. Both files contain the air-temperature
+offset (`delta_T`), dew-point offset (`delta_dew_point`), precipitation
+multiplier (`f_p`) and shortwave multiplier (`f_sw`) for each terrain unit,
+or for unit 1 in domain-wide mode. The terminal checkpoint supplies the
+next window’s inherited values. The step forcing plots show the terminal corrections by member and spatial unit.
+The station CSVs and
+the compact `results/forcing/ensemble_forcing.nc` represent the inputs
+read from disk. Random-walk corrections apply during model execution.
+[Forcing random walks]({{ site.baseurl }}{% link guides/configuration.md %}#forcing-random-walks)
 
 ## Tables and diagnostics
 

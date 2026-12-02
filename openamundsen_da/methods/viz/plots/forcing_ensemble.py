@@ -27,14 +27,14 @@ import pandas as pd
 from loguru import logger
 
 from openamundsen_da.io.paths import (
-    forcing_plot_dir,
+    forcing_plot_dir, find_project_yaml,
     list_member_dirs,
     list_station_files_forcing,
     meteo_dir_for_member,
     read_step_config,
 )
 from openamundsen_da.util.loguru_utils import configure_cli_logger
-from openamundsen_da.util.terrain_weights import uses_terrain_weights
+from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.util.ts import (
     apply_window,
     resample_and_smooth,
@@ -179,11 +179,19 @@ def cli_main(argv: Iterable[str] | None = None, *, configure_logger: bool = True
     if configure_logger:
         configure_cli_logger(args.log_level, enqueue=False)
 
-    if uses_terrain_weights(args.step_dir.parent.parent):
+    try:
+        project_yaml = find_project_yaml(args.step_dir.parent.parent)
+    except FileNotFoundError:
+        da = {}
+    else:
+        da = _read_yaml_file(project_yaml).get("data_assimilation", {})
+    terrain = da.get("spatial_mode") == "semi_distributed"
+    walk = "random_walk" in da
+    if terrain or walk:
         from openamundsen_da.methods.viz.plots.terrain_diagnostics import plot_terrain_forcing
 
         plot_terrain_forcing(args.step_dir, args.output_dir or forcing_plot_dir(args.step_dir),
-                            ensemble=args.ensemble, backend=args.backend)
+                            ensemble=args.ensemble, backend=args.backend, walk=walk, terrain=terrain)
         return 0
     start = datetime.strptime(args.start_date, "%Y-%m-%d") if args.start_date else None
     end = datetime.strptime(args.end_date, "%Y-%m-%d") if args.end_date else None

@@ -1,5 +1,6 @@
 """Terrain-particle forcing, state handoff and timing in openAMUNDSEN."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7,14 +8,20 @@ import numpy as np
 import pandas as pd
 import pytest
 import rasterio
+import yaml
 from openamundsen import modules, statevars
 from rasterio.transform import from_origin
 
 from openamundsen_da.core.prior_forcing import build_prior_ensemble, validate_prior_forcing_manifest
+from openamundsen_da.core.random_walk import ForcingWalk, WalkConfig
 from openamundsen_da.core.runner import _dump_init_data, _resolve_state_file
-from openamundsen_da.core.terrain_forcing import PARAMETERS, TerrainForcingModel, read_unit_forcing, write_unit_forcing
+from openamundsen_da.core.terrain_forcing import (
+    PARAMETERS, TERMINAL_FORCING_FILENAME, TerrainForcingModel, read_unit_forcing,
+    write_terminal_forcing, write_unit_forcing,
+)
 from openamundsen_da.io.paths import default_results_dir, meteo_dir_for_member, open_loop_dir, prior_root, state_pointer_path
 from openamundsen_da.methods.pf.rejuvenate import rejuvenate, validate_rejuvenation_manifest
+from openamundsen_da.methods.pf.resample import resample_from_weights
 from openamundsen_da.methods.pf.terrain_analysis import analyze_terrain_event
 from openamundsen_da.terrain_units import terrain_unit_paths
 from openamundsen_da.util.restart_state import restore_terrain_restart
@@ -24,7 +31,15 @@ GRID = np.array([[1, 2, 1], [2, 0, 0]], dtype=np.int32)
 MEMBERS = ["member_001", "member_002"]
 
 
-def _setup(tmp: Path, local: bool, compact: bool = False):
+WALK = {
+    "interval": "6h",
+    "air_temperature": {"std_24h": 1.0}, "dew_point": {"std_24h": 0.1},
+    "precipitation": {"std_24h": 0.2, "centering": "mean"},
+    "shortwave": {"std_24h": 0.1, "centering": "median"},
+}
+
+
+def _setup(tmp: Path, local: bool, compact: bool = False, *, walk=False, region_id=None):
     setup = tmp / ("local" if local else "global")
     project = setup / "projects" / "demo"
     meteo = setup / "meteo"
@@ -43,6 +58,16 @@ def _setup(tmp: Path, local: bool, compact: bool = False):
         "  prior_forcing: {ensemble_size: 2, random_seed: 10, sigma_t: 2, sigma_rh: 1, "
         "sigma_p: 0.1, mu_p: 0.1, sigma_sw: 0.05}\n"
     )
+    if walk:
+        config_path = project / "demo.yml"
+        config = yaml.safe_load(config_path.read_text())
+        config["data_assimilation"]["random_walk"] = WALK
+        if region_id is not None:
+            config["data_assimilation"]["forcing_region_id"] = region_id
+        config_path.write_text(yaml.safe_dump(config))
+        (project / "steps/step_00/step_00.yml").write_text(
+            "start_date: 2023-01-01 00:00:00\nend_date: 2023-01-01 12:00:00\n"
+        )
     if local:
         raster, _ = terrain_unit_paths(project)
         raster.parent.mkdir(parents=True)
@@ -116,6 +141,105 @@ def test_two_window_terrain_ancestry_preserves_full_layers_and_forcing(tmp_path,
     write_unit_forcing(child, {1: row_b, 2: row_a})
     with pytest.raises(RuntimeError, match="output_inventory_sha256"):
         validate_rejuvenation_manifest(**kwargs)
+
+
+@pytest.mark.parametrize("local,resampled", [(False, False), (False, True), (True, True)])
+def test_random_walk_inherits_terminal_forcing_with_parent_snow(tmp_path, local, resampled):
+    setup, first, second, _ = _setup(tmp_path, local, compact=True, walk=True)
+    units = [1, 2] if local else [1]
+    origin = pd.Timestamp("2023-01-01")
+    checkpoint = pd.Timestamp("2023-01-01 12:00")
+    config = WalkConfig.parse(WALK, "12h")
+    terminal = {}
+    open_loop = open_loop_dir(first)
+    for i, member in enumerate(["open_loop", *MEMBERS]):
+        root = prior_root(first) / member
+        _dump_init_data(_model_state(i), default_results_dir(root) / "model_state.pickle.gz")
+        if member == "open_loop":
+            continue
+        initial = read_unit_forcing(root, units)
+        assert (meteo_dir_for_member(root) / "A.csv").read_bytes() == (
+            meteo_dir_for_member(open_loop) / "A.csv"
+        ).read_bytes()
+        walk = ForcingWalk(config, 10, member, origin, origin, list(initial.values()))
+        terminal[member] = dict(zip(units, walk.at(checkpoint), strict=True))
+        write_terminal_forcing(root, units, checkpoint, walk)
+        assert not np.array_equal(terminal[member][1], initial[1])
+
+    if local:
+        # Only unit 1 selects parent 1 twice. Unit 2 carries both parents.
+        evidence = pd.DataFrame([
+            (u, m, u == 1, "accepted" if u == 1 else "masked", [0.0, -100.0][i] if u == 1 else np.nan)
+            for u in units for i, m in enumerate(MEMBERS)
+        ], columns=["unit_id", "member_id", "accepted", "reason", "log_likelihood"])
+        analyze_terrain_event(
+            step_dir=first, previous_step_dir=None, unit_ids=units, member_ids=MEMBERS,
+            evidence=evidence, event_key="fsca", seed=15, ess_threshold=1.5,
+        )
+    else:
+        weights = first / "assim/weights_hs_20230101.csv"
+        pd.DataFrame({"member_id": MEMBERS, "weight": [1., 0.] if resampled else [.5, .5]}).to_csv(weights, index=False)
+        summary = resample_from_weights(
+            step_dir=first, source_ensemble="prior", target_ensemble="posterior",
+            weights_csv=weights, seed=15, algorithm="systematic",
+            ess_threshold=1.5, ess_threshold_ratio=None, overwrite=False,
+        )
+        assert summary["resampled"] is resampled
+
+    kwargs = dict(setup_dir=setup, prev_step_dir=first, next_step_dir=second)
+    rejuvenate(**kwargs)
+    manifest = validate_rejuvenation_manifest(**kwargs)
+    assert manifest["propagation_method"] == "random_walk"
+    assert sum(row["path"].endswith(TERMINAL_FORCING_FILENAME) for row in manifest["input_inventory"]) == 2
+
+    next_at = {}
+    for member in MEMBERS:
+        child = prior_root(second) / member
+        corrections = read_unit_forcing(child, units)
+        parents = {u: MEMBERS[0] if u == 1 and resampled else member for u in units}
+        for u, parent in parents.items():
+            np.testing.assert_array_equal(corrections[u], terminal[parent][u])
+
+        pointer = state_pointer_path(child)
+        state_file = _resolve_state_file(default_results_dir(child))
+        if local:
+            model = _model_state(0)
+            restore_terrain_restart(model, GRID, pointer, state_file)
+            for u, parent in parents.items():
+                expected = _model_state(MEMBERS.index(parent) + 1).state.snow.ice
+                np.testing.assert_array_equal(model.state.snow.ice[:, GRID == u], expected[:, GRID == u])
+        else:
+            assert state_file == default_results_dir(prior_root(first) / parents[1]) / "model_state.pickle.gz"
+        assert (meteo_dir_for_member(child) / "A.csv").read_bytes() == (
+            meteo_dir_for_member(open_loop_dir(second)) / "A.csv"
+        ).read_bytes()
+        continuation = ForcingWalk(config, 10, member, origin, checkpoint, list(corrections.values()))
+        next_at[member] = continuation.at(pd.Timestamp("2023-01-02"))[0]
+
+    assert not np.array_equal(next_at[MEMBERS[0]], next_at[MEMBERS[1]])
+    if resampled and not local:
+        pointer = state_pointer_path(first / "ensembles" / "posterior" / MEMBERS[1])
+        original = pointer.read_bytes()
+        wrong = default_results_dir(prior_root(first) / MEMBERS[1]) / "model_state.pickle.gz"
+        pointer.write_text(json.dumps({"path": str(wrong)}))
+        with pytest.raises(RuntimeError, match="input_inventory_sha256"):
+            validate_rejuvenation_manifest(**kwargs)
+        with pytest.raises(ValueError, match="snow checkpoint differs"):
+            rejuvenate(**kwargs)
+        pointer.write_bytes(original)
+    (prior_root(first) / MEMBERS[0] / TERMINAL_FORCING_FILENAME).unlink()
+    with pytest.raises(RuntimeError, match="input_inventory_sha256"):
+        validate_rejuvenation_manifest(**kwargs)
+
+
+def test_random_walk_initial_draws_use_region_identity(tmp_path):
+    def draws(directory, region):
+        return _setup(tmp_path / directory, False, walk=True, region_id=region)[-1]
+
+    north = draws("first", "north")
+    assert north == draws("replay", "north")
+    assert north != draws("south", "south")
+    assert north != draws("none", None)
 
 
 def test_gridded_corrections_precede_phase_and_longwave(tmp_path, monkeypatch):

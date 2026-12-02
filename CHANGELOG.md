@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Add optional time-evolving forcing corrections for domain-wide and terrain-unit
+  particle filters. Each child inherits the selected parent’s final corrections.
+  The project sets the update interval and 24-hour innovation scales.
 - Add an opt-in semi-distributed particle filter for satellite snow cover and
   wet snow fractions, station snow depth and station SWE. Each terrain unit
   carries its own weights, ancestry and forcing corrections between updates.

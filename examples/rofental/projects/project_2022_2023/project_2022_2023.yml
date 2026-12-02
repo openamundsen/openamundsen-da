@@ -46,6 +46,13 @@ data_assimilation:
     algorithm: systematic
     ess_threshold_ratio: 0.7
     seed: 1415935400
+  # Optional forcing random walk. The 24-hour strengths below illustrate the syntax.
+  # random_walk:
+  #   interval: model
+  #   air_temperature: {std_24h: 0.1}            # K
+  #   dew_point: {std_24h: 0}                    # K, holds the inherited offset
+  #   precipitation: {std_24h: 0.03, centering: mean}  # log multiplier
+  #   shortwave: {std_24h: 0}                    # log multiplier
   rejuvenation:
     sigma_t: 1.0
     mu_p: -0.055

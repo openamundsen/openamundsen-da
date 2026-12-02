@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from openamundsen_da.io.paths import (
+    find_project_yaml,
     meteo_dir_for_member,
     list_member_dirs,
     list_steps_sorted,
@@ -17,6 +18,7 @@ from openamundsen_da.io.paths import (
 )
 from openamundsen_da.util.atomic import durable_replace
 from openamundsen_da.util.ts import collapse_duplicates
+from openamundsen_da.util.yaml_utils import read_yaml_mapping
 
 
 _TIME_COLUMNS = ("date", "time", "datetime")
@@ -28,6 +30,16 @@ _KNOWN_UNITS = {
     "wind_speed": "m s-1",
     "wind_dir": "degree",
 }
+
+
+def uses_model_side_forcing(project_dir: Path) -> bool:
+    """Identify projects whose archived station CSVs precede member corrections."""
+    try:
+        path = find_project_yaml(project_dir)
+    except FileNotFoundError:
+        return False
+    da = read_yaml_mapping(path).get("data_assimilation", {})
+    return "random_walk" in da or da.get("spatial_mode") == "semi_distributed"
 
 
 def _read_forcing_csv(path: Path) -> tuple[pd.DatetimeIndex, pd.DataFrame]:
@@ -259,8 +271,12 @@ def write_project_ensemble_forcing(
     try:
         with netCDF4.Dataset(tmp, "w", format="NETCDF4") as dataset:
             dataset.setncattr("Conventions", "CF-1.10")
-            dataset.setncattr("title", "openAMUNDSEN-DA consumed all-member forcing")
-            dataset.setncattr("source", "native perturbed forcing CSV output")
+            if uses_model_side_forcing(project_dir):
+                dataset.setncattr("title", "Station inputs before member forcing corrections")
+                dataset.setncattr("source", "unperturbed station CSV inputs")
+            else:
+                dataset.setncattr("title", "openAMUNDSEN-DA consumed all-member forcing")
+                dataset.setncattr("source", "native perturbed forcing CSV output")
             dataset.setncattr(
                 "time_semantics",
                 "timezone-aware source timestamps converted to UTC; naive source timestamps preserved",

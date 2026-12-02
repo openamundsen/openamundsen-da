@@ -1493,20 +1493,20 @@ def reconcile_retention_ledger(project_dir: str | Path) -> tuple[str, ...]:
 def completed_retention_paths(project_dir: str | Path) -> set[str]:
     """Return project-relative paths deliberately removed by complete batches."""
     project_dir = Path(project_dir).resolve()
-    ledger = _load_ledger(project_dir)
-    if int(ledger.get("retention_schema_version", -1)) == RETENTION_SCHEMA_VERSION:
-        runtime = load_runtime_generation(project_dir)
-        if runtime is None:
-            return set()
+    runtime = load_runtime_generation(project_dir)
+    if runtime is not None and runtime["layout"] == RUNTIME_LAYOUT:
+        # Rolling cleanup records removals during propagation, before final
+        # runtime-tree cleanup creates the retention ledger.
         root_rel = Path(str(runtime["runtime_root"]))
         return {
             (root_rel / str(item.get("path"))).as_posix()
             for item in runtime.get("rolling_removed_paths") or []
             if isinstance(item, dict) and item.get("path")
         }
+    ledger = _load_ledger(project_dir)
     return {
         str(rel)
-        for batch in ledger["batches"]
+        for batch in ledger.get("batches", [])
         if batch.get("status") == "complete"
         for rel in batch.get("paths", [])
         if not (project_dir / str(rel)).exists()
