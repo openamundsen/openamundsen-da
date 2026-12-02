@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import rasterio
+from rasterio.warp import transform as transform_coordinates
 
+from openamundsen_da.util.station_transfer_config import station_transfer_depth_output, validate_protected_station_count
 from openamundsen_da.observer.fraction_obs import resolve_obs_product_tag
 from openamundsen_da.util.station_da import (
     StationAssimilationConfig,
@@ -26,6 +30,7 @@ from openamundsen_da.util.observation_time import (
     SeriesTimeUnavailableError,
     load_model_clock_config,
     match_series_value_to_model_time,
+    parse_model_timestep,
 )
 from openamundsen_da.util.ts import read_timeseries_csv
 
@@ -62,11 +67,12 @@ def _configured_model_point_ids(setup_dir: Path, setup_cfg: dict) -> dict[str, s
 
     roi_mask, grid_spec, _ = load_setup_roi_mask(setup_dir, ensure_grid=True)
     try:
-        rows, cols = rasterio.transform.rowcol(
-            grid_spec.transform,
-            pd.to_numeric(stations["x"], errors="raise").to_numpy(),
-            pd.to_numeric(stations["y"], errors="raise").to_numpy(),
-        )
+        meteo = (setup_cfg.get("input_data") or {}).get("meteo") or {}
+        x = pd.to_numeric(stations["x"], errors="raise").tolist()
+        y = pd.to_numeric(stations["y"], errors="raise").tolist()
+        if meteo.get("crs"):
+            x, y = transform_coordinates(meteo["crs"], grid_spec.crs, x, y)
+        rows, cols = rasterio.transform.rowcol(grid_spec.transform, x, y)
     except Exception as exc:
         raise ValueError(f"Invalid meteo station coordinates in {stations_path}") from exc
 
@@ -158,9 +164,41 @@ def _read_station_value_series(csv_path: Path, value_column: str) -> pd.Series:
     )
 
 
+def _validate_depth_output_time(
+    setup_cfg: dict, step_cfg: dict, step_start: datetime, event_time: datetime,
+) -> None:
+    """Check that the configured grid is written on this step's exact model timestamp."""
+    from openamundsen.conf import _parse_end_date
+    from openamundsen_da.core.config import merge_configs
+
+    model_cfg = merge_configs(setup_cfg, {}, step_cfg)
+    grids = (model_cfg.get("output_data") or {}).get("grids") or {}
+    field = station_transfer_depth_output(grids)
+    if grids.get("format") == "geotiff" and (event_time.second or event_time.microsecond):
+        raise ValueError(f"GeoTIFF model grids cannot resolve a subminute station event at {event_time}")
+    timestep = parse_model_timestep(model_cfg["timestep"])
+    end_date = _parse_end_date(model_cfg["end_date"], model_cfg["timestep"])
+    dates = pd.date_range(step_start, end_date, freq=timestep)
+    if event_time not in dates:
+        raise ValueError(f"Station transfer time {event_time} is outside the step's model timestamps")
+    if "dates" in field:
+        outputs = pd.DatetimeIndex(pd.to_datetime(field["dates"]))
+    elif "freq" in field:
+        # Use the same calendar offsets and step origin that schedule the actual model output.
+        from openamundsen.fileio.griddedoutput import _freq_write_dates
+
+        outputs = _freq_write_dates(dates, field["freq"], agg=False)
+    else:
+        return
+    if event_time not in outputs:
+        raise ValueError(f"Station transfer requires snowdepth_instantaneous at {event_time}, outside its output schedule")
+
+
 def _validate_station_event_time_support(
     *,
     setup_dir: Path,
+    project_dir: Path,
+    setup_cfg: dict,
     station_cfg: StationAssimilationConfig,
     events: list[AssimilationEvent],
     steps: list[Path],
@@ -181,6 +219,7 @@ def _validate_station_event_time_support(
     cache: dict[tuple[Path, str], pd.Series] = {}
     errors: list[str] = []
 
+    station_units: dict[str, int] | None = None
     for index, event in enumerate(events[: max(0, len(steps) - 1)]):
         if not is_station_variable(event.variable):
             continue
@@ -204,9 +243,22 @@ def _validate_station_event_time_support(
             month=event.date.month,
             day=event.date.day,
         )
+        transfer = station_cfg.transfer if event.variable == "station_hs" else None
+        if transfer is not None:
+            try:
+                _validate_depth_output_time(setup_cfg, step_cfg, step_start, event_time)
+            except (KeyError, ValueError, TypeError) as exc:
+                errors.append(f"{Path(steps[index]).name}: {exc}")
+                continue
+            if station_units is None:
+                from openamundsen_da.methods.pf.assimilate_station import station_terrain_units
+                from openamundsen_da.terrain_units import read_terrain_unit_grid
+
+                station_units = station_terrain_units(setup_dir, project_dir, read_terrain_unit_grid(project_dir))
         spec = station_variable_spec(event.variable)
         timely_ids: list[str] = []
-        for station_id in sorted(active_ids):
+        event_ids = active_ids & set(event.station_ids) if transfer is not None and event.station_ids else active_ids
+        for station_id in sorted(event_ids):
             csv_path = observations.get(station_id)
             if csv_path is None:
                 continue
@@ -229,6 +281,21 @@ def _validate_station_event_time_support(
                 )
                 continue
             timely_ids.append(station_id)
+        if transfer is not None and station_units is not None:
+            missing = sorted(set(event.station_ids) - set(timely_ids))
+            if missing:
+                errors.append(f"Reviewed station IDs unavailable for {event.variable} at {event_time}: {missing}")
+            grouped: dict[int, list[str]] = defaultdict(list)
+            for station_id in timely_ids:
+                if station_id not in station_units:
+                    errors.append(f"Active station {station_id} at {event_time} has no model output point in a terrain unit")
+                else:
+                    grouped[station_units[station_id]].append(station_id)
+            for unit_id, local_ids in grouped.items():
+                try:
+                    validate_protected_station_count(transfer, unit_id=unit_id, event_time=event_time, station_ids=local_ids)
+                except ValueError as exc:
+                    errors.append(str(exc))
         if not timely_ids:
             errors.append(
                 f"{Path(steps[index]).name}: final assimilation event {event.variable} at "
@@ -330,6 +397,8 @@ def validate_assimilation_requirements(
                     errors.extend(
                         _validate_station_event_time_support(
                             setup_dir=setup_dir,
+                            project_dir=project_dir,
+                            setup_cfg=proj_cfg,
                             station_cfg=station_cfg,
                             events=events,
                             steps=steps,

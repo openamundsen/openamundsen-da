@@ -427,6 +427,8 @@ class ValidateAssimilationRequirementsTests(unittest.TestCase):
             self.assertNotIn("disabled_station", message)
 
     def test_station_identity_resolves_default_meteo_points_inside_roi(self):
+        from pyproj import Transformer
+
         with tempfile.TemporaryDirectory() as tmp:
             import geopandas as gpd
             from shapely.geometry import box
@@ -443,7 +445,7 @@ class ValidateAssimilationRequirementsTests(unittest.TestCase):
                     "domain": "test",
                     "resolution": 1,
                     "crs": "EPSG:25832",
-                    "input_data": {"grids": {"dir": "grids"}},
+                    "input_data": {"grids": {"dir": "grids"}, "meteo": {"crs": "EPSG:4326"}},
                     "output_data": {
                         "timeseries": {"add_default_points": True, "points": []},
                         "grids": {"variables": []},
@@ -460,7 +462,8 @@ class ValidateAssimilationRequirementsTests(unittest.TestCase):
             ).to_file(env_dir / "roi.gpkg", driver="GPKG")
             meteo_dir = setup_dir / "meteo"
             meteo_dir.mkdir()
-            (meteo_dir / "stations.csv").write_text("id,x,y\n04140864,0.5,1.5\n", encoding="ascii")
+            lon, lat = Transformer.from_crs("EPSG:25832", "EPSG:4326", always_xy=True).transform(0.5, 1.5)
+            (meteo_dir / "stations.csv").write_text(f"id,x,y\n04140864,{lon},{lat}\n", encoding="ascii")
             _write_yaml(
                 project_dir / "project_2022_2023.yml",
                 {
@@ -497,6 +500,83 @@ class ValidateAssimilationRequirementsTests(unittest.TestCase):
             events = [AssimilationEvent(date=date(2022, 10, 3), variable="station_hs", product="STATION")]
             validate_assimilation_requirements(setup_dir, project_dir, [step0, step1], events)
             self.assertTrue((setup_dir / "grids" / "roi_test_1.asc").is_file())
+
+
+def test_station_transfer_preflight_checks_exact_grid_and_accepted_protected_stations(tmp_path):
+    import pytest
+
+    setup = tmp_path / "alpine"
+    project = setup / "projects" / "winter"
+    step = project / "steps" / "step_00"
+    next_step = project / "steps" / "step_01"
+    field = {"var": "snow.depth", "name": "snowdepth_instantaneous", "freq": "D"}
+    points = [{"name": station, "x": 0.5, "y": 1.5} for station in ("s1", "s2")]
+    setup_cfg = {
+        "timestep": "3h",
+        "timezone": 0,
+        "domain": "test",
+        "resolution": 1,
+        "crs": "EPSG:25832",
+        "input_data": {"grids": {"dir": "grids"}},
+        "output_data": {"timeseries": {"add_default_points": False, "points": points}, "grids": {"variables": [field]}},
+    }
+    _write_yaml(setup / "alpine.yml", setup_cfg)
+    _write_ascii_grid(setup / "grids" / "dem_test_1.asc", np.ones((2, 2), dtype="float32"))
+    terrain = project / "results" / "terrain_units" / "terrain_units.tif"
+    terrain.parent.mkdir(parents=True)
+    with rasterio.open(
+        terrain,
+        "w",
+        driver="GTiff",
+        height=2,
+        width=2,
+        count=1,
+        dtype="int32",
+        transform=from_origin(0, 2, 1, 1),
+        crs="EPSG:25832",
+        nodata=0,
+    ) as dataset:
+        dataset.write(np.ones((2, 2), dtype="int32"), 1)
+    station = {
+        "min_station_uncertainty_pct": 10,
+        "default_station_uncertainty_pct": 25,
+        "single_station_factor": 2,
+        "transfer": {"selection": "local_first", "min_abs_correlation": 0, "max_stations": 1},
+    }
+    project_cfg = {
+        "obs": {"stations": {"dir": "obs/stations"}},
+        "data_assimilation": {"spatial_mode": "semi_distributed", "station": station},
+    }
+    _write_yaml(project / "winter.yml", project_cfg)
+    _write_yaml(step / "step_00.yml", {"start_date": "2022-10-01 03:00", "end_date": "2022-10-03 21:00"})
+    event = AssimilationEvent(date(2022, 10, 3), "station_hs", "STATION")
+    obs = setup / "obs" / "stations"
+    obs.mkdir(parents=True)
+    (obs / "stations_da_metadata.csv").write_text(
+        "station_id,station_uncertainty_pct,hs_sigma_abs_min\ns1,25,0.1\ns2,25,0.1\n"
+    )
+    series = "time,snow_depth\n2022-10-03 03:00:00,0.0\n"
+    (obs / "s1.csv").write_text(series)
+    (obs / "s2.csv").write_text(series)
+
+    def validate(ev=event):
+        validate_assimilation_requirements(setup, project, [step, next_step], [ev])
+
+    with pytest.raises(ValueError, match=r"unit 1 at 2022-10-03 03:00:00.*s1, s2.*max_stations=1"):
+        validate()
+    validate(AssimilationEvent(event.date, event.variable, event.product, station_ids=("s2",)))
+    (obs / "s2.csv").write_text(series.replace("03:00", "09:00"))
+    validate()
+    for invalid in ({"dates": ["2022-10-03 00:00"]}, {"freq": "4D"}):
+        setup_cfg["output_data"]["grids"]["variables"] = [{"var": field["var"], "name": field["name"], **invalid}]
+        _write_yaml(setup / "alpine.yml", setup_cfg)
+        with pytest.raises(ValueError, match="at 2022-10-03 03:00:00, outside its output schedule"):
+            validate()
+    for invalid in ({"agg": "mean"}, {"var": "snow.swe"}, {"name": "other"}):
+        setup_cfg["output_data"]["grids"]["variables"] = [{**field, **invalid}]
+        _write_yaml(setup / "alpine.yml", setup_cfg)
+        with pytest.raises(ValueError, match="snowdepth_instantaneous and no aggregation"):
+            validate()
 
 
 if __name__ == "__main__":

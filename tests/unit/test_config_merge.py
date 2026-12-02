@@ -1,18 +1,4 @@
 import unittest
-import sys
-import types
-
-# Provide a tiny stub so importing core.config does not depend on a full
-# openamundsen installation in this unit test context.
-openamundsen_pkg = types.ModuleType("openamundsen")
-openamundsen_conf = types.ModuleType("openamundsen.conf")
-openamundsen_conf.parse_config = lambda cfg: cfg
-openamundsen_util = types.ModuleType("openamundsen.util")
-openamundsen_util.read_yaml_file = lambda _: {}
-openamundsen_util.to_yaml = lambda _: ""
-sys.modules.setdefault("openamundsen", openamundsen_pkg)
-sys.modules["openamundsen.conf"] = openamundsen_conf
-sys.modules["openamundsen.util"] = openamundsen_util
 
 from openamundsen_da.core.config import merge_configs
 
