@@ -366,7 +366,8 @@ def _run_assimilation_for_event(
     ev: AssimilationEvent,
     assim_dt: datetime,
     unit_grid: np.ndarray | None = None,
-) -> tuple[pd.DataFrame, Path | None]:
+    terrain_prior: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, Path | None, pd.DataFrame | None]:
     local = {"unit_grid": unit_grid} if unit_grid is not None else {}
     if ev.variable == "wet_snow_line":
         weights = assimilate_wet_snow_line_for_date(
@@ -379,7 +380,7 @@ def _run_assimilation_for_event(
             obs_csv=None,
             product=ev.product,
         )
-        return weights, None
+        return weights, None, None
     if ev.variable == "wet_snow":
         weights = assimilate_wet_snow_for_date(
             setup_dir=cfg.setup_dir,
@@ -392,8 +393,10 @@ def _run_assimilation_for_event(
             product=ev.product,
             **local,
         )
-        return weights, None
+        return weights, None, None
     if ev.variable == "station_hs":
+        if terrain_prior is not None:
+            local["terrain_prior"] = terrain_prior
         station_result = assimilate_station_hs_for_date(
             setup_dir=cfg.setup_dir,
             step_dir=step_dir,
@@ -403,14 +406,14 @@ def _run_assimilation_for_event(
             **local,
         )
         if unit_grid is not None and station_result.diagnostics.empty:
-            return station_result.weights, None
+            return station_result.weights, None, station_result.transfer_diagnostics
         diag_csv = _write_station_diagnostics(
             assim_dir=assim_dir,
             variable=ev.variable,
             dt=assim_dt,
             diagnostics=station_result.diagnostics,
         )
-        return station_result.weights, diag_csv
+        return station_result.weights, diag_csv, station_result.transfer_diagnostics
     if ev.variable == "station_swe":
         station_result = assimilate_station_swe_for_date(
             setup_dir=cfg.setup_dir,
@@ -421,14 +424,14 @@ def _run_assimilation_for_event(
             **local,
         )
         if unit_grid is not None and station_result.diagnostics.empty:
-            return station_result.weights, None
+            return station_result.weights, None, None
         diag_csv = _write_station_diagnostics(
             assim_dir=assim_dir,
             variable=ev.variable,
             dt=assim_dt,
             diagnostics=station_result.diagnostics,
         )
-        return station_result.weights, diag_csv
+        return station_result.weights, diag_csv, None
     weights = assimilate_scf_for_date(
         setup_dir=cfg.setup_dir,
         step_dir=step_dir,
@@ -440,7 +443,7 @@ def _run_assimilation_for_event(
         product=ev.product,
         **local,
     )
-    return weights, None
+    return weights, None, None
 
 
 @dataclass
@@ -982,24 +985,37 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
         assim_dir = Path(step_dir) / "assim"
         assim_dir.mkdir(parents=True, exist_ok=True)
         if unit_grid is not None:
-            from openamundsen_da.methods.pf.terrain_analysis import analyze_terrain_event, terrain_analysis_paths
-
-            evidence, station_diag_csv = _run_assimilation_for_event(
-                cfg=cfg, step_dir=step_dir, roi=roi, lc_cfg=lc_cfg, assim_dir=assim_dir,
-                ev=ev, assim_dt=assim_dt, unit_grid=unit_grid,
+            from openamundsen_da.methods.pf.terrain_analysis import (
+                analyze_terrain_event, load_terrain_prior, terrain_analysis_paths,
             )
+
             members = [member.name for member in list_member_dirs(step_dir / "ensembles", "prior")]
+            units = np.unique(unit_grid[unit_grid > 0]).tolist()
+            previous = steps[i - 1] if i else None
+            terrain_prior = None
+            prior_digest = None
+            if ev.variable == "station_hs" and "transfer" in da.get("station", {}):
+                index = pd.MultiIndex.from_product([units, members], names=["unit_id", "member_id"])
+                terrain_prior, prior_digest = load_terrain_prior(step_dir, previous, index)
+            evidence, station_diag_csv, transfer_diagnostics = _run_assimilation_for_event(
+                cfg=cfg, step_dir=step_dir, roi=roi, lc_cfg=lc_cfg, assim_dir=assim_dir,
+                ev=ev, assim_dt=assim_dt, unit_grid=unit_grid, terrain_prior=terrain_prior,
+            )
             resampling = _read_resampling_from_project(cfg.project_dir)
             threshold = (len(members) * resampling.ess_threshold_ratio
                          if resampling.ess_threshold_ratio is not None else resampling.ess_threshold)
             analysis = analyze_terrain_event(
-                step_dir=step_dir, previous_step_dir=steps[i - 1] if i else None,
-                unit_ids=np.unique(unit_grid[unit_grid > 0]).tolist(), member_ids=members,
+                step_dir=step_dir, previous_step_dir=previous, selection_prior_sha256=prior_digest,
+                unit_ids=units, member_ids=members,
                 evidence=evidence, event_key=f"{ev.date}:{ev.variable}", seed=resampling.seed,
                 ess_threshold=threshold, overwrite=cfg.overwrite,
             )
             boundary_outputs = list(terrain_analysis_paths(step_dir))
             wcsv = boundary_outputs[0]
+            if transfer_diagnostics is not None:
+                selection_csv = assim_dir / f"station_selection_{assim_dt:%Y%m%d}.csv"
+                transfer_diagnostics.to_csv(selection_csv, index=False)
+                boundary_outputs.append(selection_csv)
             if station_diag_csv is not None:
                 _update_station_diagnostics_weights(station_diag_csv, analysis)
                 boundary_outputs.append(station_diag_csv)
@@ -1045,7 +1061,7 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
                     raise RuntimeError(f"Existing event weights do not match the prior-weight ledger: {wcsv}")
             else:
                 try:
-                    weights, station_diag_csv = _run_assimilation_for_event(
+                    weights, station_diag_csv, _ = _run_assimilation_for_event(
                         cfg=cfg,
                         step_dir=step_dir,
                         roi=roi,

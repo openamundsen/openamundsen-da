@@ -14,7 +14,8 @@ from loguru import logger
 
 from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.io.paths import default_results_dir, find_setup_yaml, infer_project_dir, list_member_dirs
-from openamundsen_da.util.roi_grid import resolve_setup_grid_spec
+from openamundsen_da.methods.pf.station_transfer import select_unit_evidence
+from openamundsen_da.util.roi_grid import SetupGridSpec, resolve_setup_grid_spec
 from openamundsen_da.util.observation_time import (
     ModelClockConfig,
     SeriesTimeMatch,
@@ -58,6 +59,7 @@ class StationAssimilationResult:
 
     weights: pd.DataFrame
     diagnostics: pd.DataFrame
+    transfer_diagnostics: pd.DataFrame | None = None
 
 
 def _read_station_metadata(metadata_path: Path) -> pd.DataFrame:
@@ -107,16 +109,7 @@ def _matched_value(
     return matched
 
 
-def _candidate_station_ids(obs_dir: Path, members: list[Path]) -> list[str]:
-    """Return station IDs present both in obs/stations and member point outputs."""
-    obs_ids = {
-        csv_path.stem.strip().lower()
-        for csv_path in station_observation_csvs(obs_dir)
-    }
-    if not obs_ids:
-        raise FileNotFoundError(f"No station observation CSVs found in {obs_dir}")
-
-    point_ids: set[str] = set()
+def _output_point_ids(members: list[Path]) -> set[str]:
     for member_dir in members:
         results_dir = default_results_dir(member_dir)
         if not results_dir.is_dir():
@@ -127,12 +120,22 @@ def _candidate_station_ids(obs_dir: Path, members: list[Path]) -> list[str]:
             if p.is_file()
         }
         if point_ids:
-            break
-    if not point_ids:
-        raise FileNotFoundError(
-            f"No point_*.csv model outputs found under member results in {members[0].parent if members else obs_dir}"
-        )
+            return point_ids
+    raise FileNotFoundError(
+        f"No point_*.csv model outputs found under member results in {members[0].parent}"
+    )
 
+
+def _candidate_station_ids(obs_dir: Path, members: list[Path], configured_points: set[str] | None) -> list[str]:
+    """Return observation station IDs with a corresponding model point."""
+    obs_ids = {
+        csv_path.stem.strip().lower()
+        for csv_path in station_observation_csvs(obs_dir)
+    }
+    if not obs_ids:
+        raise FileNotFoundError(f"No station observation CSVs found in {obs_dir}")
+
+    point_ids = _output_point_ids(members) if configured_points is None else configured_points
     station_ids = sorted(obs_ids & point_ids)
     if not station_ids:
         raise FileNotFoundError(
@@ -151,6 +154,7 @@ def _build_active_stations(
     variable: str,
     station_ids: tuple[str, ...] = (),
     domain_wide: bool = True,
+    configured_points: set[str] | None = None,
 ) -> list[ActiveStation]:
     """Resolve active stations with observation values and effective sigmas."""
     spec = station_variable_spec(variable)
@@ -158,7 +162,7 @@ def _build_active_stations(
     disabled_station_ids = station_ids_disabled_for_role(metadata_df, "da")
 
     active: list[ActiveStation] = []
-    for station_id in _candidate_station_ids(obs_dir, members):
+    for station_id in _candidate_station_ids(obs_dir, members, configured_points):
         if station_ids and station_id not in station_ids:
             continue
         if station_id in disabled_station_ids:
@@ -262,13 +266,10 @@ def _build_active_stations(
     return active
 
 
-def station_terrain_units(setup_dir: Path, project_dir: Path, unit_grid: np.ndarray) -> dict[str, int]:
-    """Map named model output points to their containing active terrain units."""
+def _station_coordinates(setup_dir: Path, spec: SetupGridSpec) -> dict[str, tuple[float, float]]:
+    """Read named model output point coordinates in the setup CRS."""
     cfg = _read_yaml_file(find_setup_yaml(setup_dir)) or {}
     timeseries = (cfg.get("output_data") or {}).get("timeseries") or {}
-    spec = resolve_setup_grid_spec(setup_dir)
-    if unit_grid.shape != (spec.rows, spec.cols):
-        raise ValueError("Station terrain-unit grid must match the setup grid")
     coordinates = {}
     if timeseries.get("add_default_points", True):
         # The framework materializes the forcing roster from setup/meteo/stations.csv.
@@ -282,12 +283,26 @@ def station_terrain_units(setup_dir: Path, project_dir: Path, unit_grid: np.ndar
         if key in coordinates:
             raise ValueError(f"Duplicate station output point: {key}")
         coordinates[key] = (point["x"], point["y"])
+    return coordinates
+
+
+def _station_units(
+    spec: SetupGridSpec, coordinates: dict[str, tuple[float, float]], unit_grid: np.ndarray,
+) -> dict[str, int]:
+    if unit_grid.shape != (spec.rows, spec.cols):
+        raise ValueError("Station terrain-unit grid must match the setup grid")
     mapping = {}
     for station_id, (x, y) in coordinates.items():
         row, col = rasterio.transform.rowcol(spec.transform, x, y)
         if 0 <= row < spec.rows and 0 <= col < spec.cols and unit_grid[row, col] > 0:
             mapping[station_id] = int(unit_grid[row, col])
     return mapping
+
+
+def station_terrain_units(setup_dir: Path, project_dir: Path, unit_grid: np.ndarray) -> dict[str, int]:
+    """Map named model output points to their containing active terrain units."""
+    spec = resolve_setup_grid_spec(setup_dir)
+    return _station_units(spec, _station_coordinates(setup_dir, spec), unit_grid)
 
 
 def assimilate_station_for_date(
@@ -299,16 +314,24 @@ def assimilate_station_for_date(
     variable: str,
     station_ids: tuple[str, ...] = (),
     unit_grid: np.ndarray | None = None,
+    terrain_prior: pd.DataFrame | None = None,
 ) -> StationAssimilationResult:
     """Assimilate one station variable for one ROI/date using point outputs."""
     project_dir = infer_project_dir(step_dir)
     config = load_station_assimilation_config(setup_dir, project_dir)
     model_clock = load_model_clock_config(setup_dir)
     spec = station_variable_spec(variable)
+    transfer = config.transfer if variable == "station_hs" else None
+    if transfer is not None and (unit_grid is None or terrain_prior is None):
+        raise ValueError("Station transfer requires the terrain-unit grid and its incoming prior")
 
     members = list_member_dirs(step_dir / "ensembles", ensemble)
     if not members:
         raise RuntimeError(f"No members found under {step_dir}/ensembles/{ensemble}")
+
+    if unit_grid is not None:
+        grid_spec = resolve_setup_grid_spec(setup_dir)
+        coordinates = _station_coordinates(setup_dir, grid_spec)
 
     active_stations = _build_active_stations(
         obs_dir=config.obs_dir,
@@ -318,13 +341,14 @@ def assimilate_station_for_date(
         model_clock=model_clock,
         variable=variable,
         station_ids=station_ids, domain_wide=unit_grid is None,
+        configured_points=set(coordinates) if transfer is not None else None,
     )
 
     if unit_grid is None:
         station_units = {st.station_id: 1 for st in active_stations}
         units = [1]
     else:
-        station_units = station_terrain_units(setup_dir, project_dir, unit_grid)
+        station_units = _station_units(grid_spec, coordinates, unit_grid)
         missing = {st.station_id for st in active_stations} - station_units.keys()
         if missing:
             raise ValueError(f"Active stations have no model output point in a terrain unit: {sorted(missing)}")
@@ -392,13 +416,23 @@ def assimilate_station_for_date(
     diagnostics_df = pd.DataFrame(diagnostics_rows)
     if diagnostics_df.empty:
         diagnostics_df = pd.DataFrame(columns=["unit_id", "station_id", "member_id", "log_likelihood"])
+    transfer_diagnostics = None
+    selections = {}
+    point_evidence = diagnostics_df
+    if transfer is not None:
+        point_evidence, transfer_diagnostics, selections = select_unit_evidence(
+            setup_dir=setup_dir, members=members, date=date, spec=grid_spec, unit_grid=unit_grid,
+            station_units=station_units, coordinates=coordinates, points=diagnostics_df,
+            terrain_prior=terrain_prior, config=transfer,
+        )
     rows = []
-    groups = {} if diagnostics_df.empty else dict(tuple(diagnostics_df.groupby(["unit_id", "member_id"])))
+    groups = dict(tuple(point_evidence.groupby(["unit_id", "member_id"])))
     for unit_id in units:
-        for member in members:
+        selected = selections.get(unit_id)
+        for member_index, member in enumerate(members):
             group = groups.get((unit_id, member.name))
             accepted = group is not None
-            reason = "accepted" if accepted else "no_active_station"
+            reason = selected.reason if selected is not None else ("accepted" if accepted else "no_active_station")
             row = {
                 "unit_id": unit_id, "member_id": member.name, "n_stations": 0, "source": "",
                 "accepted": accepted, "reason": reason, "support_gate_triggered": not accepted,
@@ -407,7 +441,8 @@ def assimilate_station_for_date(
                 "residual_abs_mean": np.nan, "residual_rms": np.nan, "normalized_residual_rms": np.nan,
             }
             if group is not None:
-                ll = group["log_likelihood"].sum()
+                ll = (group["log_likelihood"].sum() if selected is None
+                      else selected.log_likelihood[member_index])
                 residuals = group["residual"]
                 row.update(
                     n_stations=len(group), source=";".join(group["station_id"]),
@@ -428,7 +463,7 @@ def assimilate_station_for_date(
     if unit_grid is None:
         weights_df = weights_df.drop(columns="unit_id")
         diagnostics_df = diagnostics_df.drop(columns="unit_id")
-    return StationAssimilationResult(weights=weights_df, diagnostics=diagnostics_df)
+    return StationAssimilationResult(weights=weights_df, diagnostics=diagnostics_df, transfer_diagnostics=transfer_diagnostics)
 
 
 def assimilate_station_hs_for_date(
@@ -439,6 +474,7 @@ def assimilate_station_hs_for_date(
     date: datetime,
     station_ids: tuple[str, ...] = (),
     unit_grid: np.ndarray | None = None,
+    terrain_prior: pd.DataFrame | None = None,
 ) -> StationAssimilationResult:
     """Assimilate station snow depth (HS) observations for one DA date."""
     return assimilate_station_for_date(
@@ -446,7 +482,7 @@ def assimilate_station_hs_for_date(
         step_dir=step_dir,
         ensemble=ensemble,
         date=date,
-        station_ids=station_ids, unit_grid=unit_grid,
+        station_ids=station_ids, unit_grid=unit_grid, terrain_prior=terrain_prior,
         variable="station_hs",
     )
 

@@ -130,10 +130,34 @@ def _analyze_unit(
     })
 
 
+def load_terrain_prior(
+    step_dir: Path, previous_step_dir: Path | None, index: pd.MultiIndex,
+) -> tuple[pd.DataFrame, str | None]:
+    """Align the verified incoming weights to the requested terrain units and member IDs."""
+    if previous_step_dir is None:
+        count = len(index.unique("member_id"))
+        return pd.DataFrame({
+            "next_weight": 1.0 / count, "next_log_weight": -np.log(count),
+        }, index=index), None
+
+    previous = Path(previous_step_dir)
+    if previous.resolve().parent != Path(step_dir).resolve().parent or previous.name == Path(step_dir).name:
+        raise ValueError("Previous terrain analysis must belong to a different step of the same project")
+    manifest = terrain_analysis_paths(previous)[2]
+    digest = sha256_file(manifest)
+    prior = load_terrain_analysis(previous).set_index(["unit_id", "member_id"])
+    if not prior.index.is_unique or len(prior) != len(index) or not index.isin(prior.index).all():
+        raise ValueError("Terrain analysis unit or member IDs changed since the preceding window")
+    if sha256_file(manifest) != digest:
+        raise ValueError("Previous terrain analysis changed while reading prior weights")
+    return prior.loc[index, ["next_weight", "next_log_weight"]], digest
+
+
 def analyze_terrain_event(
     *, step_dir: Path, previous_step_dir: Path | None, unit_ids: Sequence[int],
     member_ids: Sequence[str], evidence: pd.DataFrame, event_key: str, seed: int,
     ess_threshold: float, resampling_algorithm: str = "systematic", overwrite: bool = False,
+    selection_prior_sha256: str | None = None,
 ) -> pd.DataFrame:
     """Update each unit and persist child ancestry, posterior weights and next-window priors.
 
@@ -150,22 +174,10 @@ def analyze_terrain_event(
         raise ValueError("Terrain analysis requires an event key and a positive absolute ESS threshold")
     step_dir = Path(step_dir)
     rows = _ordered_evidence(evidence, unit_ids, member_ids)
-    previous_name = None
-    previous_sha = None
-    if previous_step_dir is None:
-        prior = pd.DataFrame({
-            "next_weight": 1.0 / len(member_ids), "next_log_weight": -np.log(len(member_ids)),
-        }, index=rows.index)
-    else:
-        previous = Path(previous_step_dir)
-        if previous.resolve().parent != step_dir.resolve().parent or previous.name == step_dir.name:
-            raise ValueError("Previous terrain analysis must belong to a different step of the same project")
-        previous_name = previous.name
-        prior = load_terrain_analysis(previous).set_index(["unit_id", "member_id"])
-        if not prior.index.is_unique or len(prior) != len(rows) or not rows.index.isin(prior.index).all():
-            raise ValueError("Terrain analysis unit or member IDs changed since the preceding window")
-        prior = prior.reindex(rows.index)
-        previous_sha = sha256_file(terrain_analysis_paths(previous)[2])
+    prior, previous_sha = load_terrain_prior(step_dir, previous_step_dir, rows.index)
+    previous_name = Path(previous_step_dir).name if previous_step_dir is not None else None
+    if selection_prior_sha256 is not None and selection_prior_sha256 != previous_sha:
+        raise ValueError("Previous terrain analysis changed during station selection")
 
     csv_path, evidence_path, manifest_path = terrain_analysis_paths(step_dir)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
