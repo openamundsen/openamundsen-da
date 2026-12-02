@@ -8,7 +8,13 @@ import numpy as np
 import pandas as pd
 import rasterio
 from pyproj import CRS
-from rasterio.warp import Resampling, reproject
+from rasterio.errors import WindowError
+from rasterio.features import geometry_window
+from rasterio.warp import Resampling, reproject, transform_bounds
+from shapely.geometry import box
+
+from openamundsen_da.methods.pf.pixel_overlap import FractionFootprint, PixelOverlap
+from openamundsen_da.util.uncertainty_common import assert_same_grid
 
 from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.io.paths import abspath_relative_to, find_project_yaml
@@ -21,7 +27,7 @@ from openamundsen_da.util.observation_raster import (
     netcdf_band_index_for_token,
     open_netcdf_variable_raster,
 )
-from openamundsen_da.util.roi_grid import load_setup_roi_mask, read_setup_roi
+from openamundsen_da.util.roi_grid import SetupGridSpec, load_setup_roi_mask, read_setup_roi
 
 _GEOTIFF_SUFFIXES = {".tif", ".tiff"}
 _NETCDF_SUFFIXES = {".nc", ".nc4", ".netcdf"}
@@ -40,6 +46,8 @@ class ObservationSupportMask:
     n_valid: int
     n_eligible: int
     coverage_ratio: float
+    footprint: FractionFootprint | None = None
+    grid_spec: SetupGridSpec | None = None
 
 
 def _observation_dir(project_dir: Path, *, observable: str, setup_dir: Path) -> Path:
@@ -238,6 +246,9 @@ def _eligible_model_mask(
         roi_mask, spec = read_setup_roi(setup_dir)
     else:
         roi_mask, spec, _ = load_setup_roi_mask(setup_dir, ensure_grid=True)
+    with rasterio.open(spec.dem_path) as dem:
+        heights = dem.read(1, masked=True)
+        roi_mask = roi_mask & ~np.ma.getmaskarray(heights) & np.isfinite(heights.data)
     arr = np.ma.array(np.ones(roi_mask.shape, dtype=float), mask=~roi_mask, copy=False)
     if landcover_cfg is not None and landcover_cfg.enabled:
         target_crs = CRS.from_user_input(spec.crs) if spec.crs is not None else None
@@ -254,6 +265,78 @@ def _eligible_model_mask(
     return eligible, spec
 
 
+def _source_raster(source_path, token, observable, ingest):
+    """Select the configured raster variable and exact acquisition slice."""
+    if not is_netcdf_path(source_path):
+        return rasterio.open(source_path), 1
+    variable_key = "scf_variable" if observable == "scf" else "wet_snow_variable"
+    variable = ingest.get(variable_key)
+    if not variable:
+        ref = _source_dataset_ref(source_path, token=token, observable=observable)
+        variable = _netcdf_variable_from_ref(ref, source_path=source_path, observable=observable)
+    band = netcdf_band_index_for_token(source_path, token=token, time_variable=ingest.get("time_variable"))
+    return open_netcdf_variable_raster(source_path, variable=variable, band_index=band), band
+
+
+def _uncertainty_grid(src, source_path, project_dir, observable, ingest, band, window, data, lc_cfg):
+    if observable == "scf" and ingest.get("uncertainty_source") == "internal":
+        from openamundsen_da.observer.snowcover import _compute_internal_uncertainty, _load_uncertainty_ingest_config
+        values, mask, _ = _compute_internal_uncertainty(
+            data=data, lc_cfg=lc_cfg, template=src, transform=src.window_transform(window),
+            uncertainty_cfg=_load_uncertainty_ingest_config(project_dir),
+        )
+        return np.where(mask, np.nan, values)
+    if is_netcdf_path(source_path):
+        companion = source_path
+        context = open_netcdf_variable_raster(companion, variable=ingest["uncertainty_variable"], band_index=band)
+    else:
+        companion = source_path.with_name(source_path.stem + "_uncertainty.tif")
+        context = rasterio.open(companion)
+    with context as unc:
+        assert_same_grid(src, unc, left=source_path, right=companion)
+        return unc.read(1, window=window, masked=True, out_dtype="float64").filled(np.nan)
+
+
+def _fraction_footprint(tokens, obs_dir, fallback_dir, spec, eligible, project_dir, observable, lc_cfg, with_uncertainty):
+    overlap = PixelOverlap(eligible, spec.transform, spec.crs, mosaic=len(tokens) > 1)
+    cfg = _read_yaml_file(find_project_yaml(project_dir)) or {}
+    ingest = ((cfg.get("data_assimilation") or {}).get("uncertainty") or {}).get(observable, {}).get("ingest", {})
+    optical = observable == "scf"
+    classes = load_observation_classes(project_dir, obs_key="snowcover" if optical else "wetsnow")
+    wet_classes = [] if optical else load_wetsnow_classes(project_dir)[0]
+    bounds = rasterio.transform.array_bounds(*eligible.shape, spec.transform)
+    clouds = []
+    for token in tokens:
+        path = _source_path_from_token(obs_dir, token, fallback_dir=fallback_dir)
+        context, band = _source_raster(path, token, observable, ingest)
+        with context as src:
+            # Read only candidate pixels. Exact intersections determine their contribution.
+            source_bounds = transform_bounds(spec.crs, src.crs, *bounds)
+            try:
+                window = geometry_window(src, [box(*source_bounds)])
+            except WindowError:
+                continue
+            data = src.read(1, window=window, masked=True, out_dtype="float64").filled(np.nan)
+            transform = src.window_transform(window)
+            valid = _observation_valid_pixels(data=data, nodata=src.nodata, observable=observable, project_dir=project_dir)
+            rows, cols = np.nonzero(valid)
+            values = data[valid] / 100 if optical else np.isin(data[valid], wet_classes)
+            if np.any((values < 0) | (values > 1)):
+                raise ValueError(f"Optical snow-cover percentage outside [0,100] in {path}")
+            uncertainty = None
+            if with_uncertainty:
+                uncertainty = _uncertainty_grid(
+                    src, path, project_dir, observable, ingest, band, window, data, lc_cfg,
+                )[valid]
+            overlap.add(rows, cols, transform, src.crs, values, uncertainty, cloud=False)
+            if optical and classes.get("cloud"):
+                rows, cols = np.nonzero(np.isin(data, classes["cloud"]))
+                clouds.append((rows, cols, transform, src.crs))
+    for rows, cols, transform, crs in clouds:
+        overlap.add(rows, cols, transform, crs, None, None, cloud=True)
+    return overlap.footprint
+
+
 def load_observation_support_mask(
     *,
     setup_dir: Path,
@@ -261,6 +344,7 @@ def load_observation_support_mask(
     obs_csv: Path,
     observable: str,
     landcover_cfg: LandcoverMaskConfig | None,
+    with_uncertainty: bool = False,
 ) -> ObservationSupportMask:
     df = pd.read_csv(obs_csv)
     if df.empty:
@@ -268,13 +352,13 @@ def load_observation_support_mask(
     row = df.iloc[0]
     return observation_source_support(
         setup_dir=setup_dir, project_dir=project_dir, source=row.get("source"),
-        observable=observable, landcover_cfg=landcover_cfg,
+        observable=observable, landcover_cfg=landcover_cfg, with_uncertainty=with_uncertainty,
     )
 
 
 def observation_source_support(
     *, setup_dir: Path, project_dir: Path, source: object, observable: str,
-    landcover_cfg: LandcoverMaskConfig | None, read_only: bool = False,
+    landcover_cfg: LandcoverMaskConfig | None, read_only: bool = False, with_uncertainty: bool = False,
 ) -> ObservationSupportMask:
     """Measure observed support on the same eligible grid used by the likelihood."""
     tokens = _split_source_tokens(source)
@@ -283,28 +367,24 @@ def observation_source_support(
     eligible_mask, spec = _eligible_model_mask(
         setup_dir=setup_dir, landcover_cfg=landcover_cfg, read_only=read_only,
     )
-    support_mask = np.zeros(eligible_mask.shape, dtype=bool)
     obs_dir = _observation_dir(project_dir, observable=observable, setup_dir=setup_dir)
     fallback_dir = _fallback_observation_dir_for_project(project_dir, observable=observable)
 
+    if observable in {"scf", "wet_snow"}:
+        footprint = _fraction_footprint(
+            tokens, obs_dir, fallback_dir, spec, eligible_mask, project_dir, observable, landcover_cfg, with_uncertainty,
+        )
+        mask = footprint.valid_area > 0
+        count = int(eligible_mask.sum())
+        coverage = footprint.valid_area.sum() / (footprint.cell_area * count) if count else 0.0
+        return ObservationSupportMask(mask, eligible_mask, int(mask.sum()), count, float(coverage), footprint, spec)
+
+    # The aspect-wide snow line retains its original model-grid categorical support.
+    support_mask = np.zeros(eligible_mask.shape, dtype=bool)
+    ingest = {"time_variable": _netcdf_time_variable(project_dir, observable=observable)}
     for token in tokens:
         source_path = _source_path_from_token(obs_dir, token, fallback_dir=fallback_dir)
-        dataset_ref = _source_dataset_ref(source_path, token=token, observable=observable)
-        if is_netcdf_path(source_path):
-            variable = _netcdf_variable_from_ref(
-                dataset_ref,
-                source_path=source_path,
-                observable=observable,
-            )
-            time_variable = _netcdf_time_variable(project_dir, observable=observable)
-            band_index = netcdf_band_index_for_token(
-                source_path,
-                token=token,
-                time_variable=time_variable,
-            )
-            src_context = open_netcdf_variable_raster(source_path, variable=variable, band_index=band_index)
-        else:
-            src_context = rasterio.open(dataset_ref)
+        src_context, _ = _source_raster(source_path, token, observable, ingest)
         with src_context as src:
             data = src.read(1).astype(float)
             valid_src = _observation_valid_pixels(

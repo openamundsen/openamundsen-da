@@ -33,6 +33,7 @@ from openamundsen_da.util.storage_policy import (
     da_summary_grid_scale_factor,
     da_summary_netcdf_encoding,
 )
+from openamundsen_da.util.terrain_weights import member_weight_grids, uses_terrain_weights
 from openamundsen_da.methods.pf.weights import load_prior_weights
 from openamundsen_da.util.atomic import durable_replace
 
@@ -204,6 +205,17 @@ def _time_index_by_date(ds: xr.Dataset, da: xr.DataArray) -> tuple[int | None, d
     return da.get_axis_num(time_dim), {date: idx for idx, date in enumerate(dates)}
 
 
+def _aligned_grid_weight(field, variable: xr.DataArray, dims, shape):
+    """Align terrain weights to the model's coordinate order, including layer/time axes."""
+    if np.isscalar(field):
+        return field
+    aligned = field.sel(x=variable.x, y=variable.y)
+    spatial_dims = [dim for dim in dims if dim in ("y", "x")]
+    aligned = aligned.transpose(*spatial_dims)
+    broadcast_shape = [shape[i] if dim in spatial_dims else 1 for i, dim in enumerate(dims)]
+    return np.broadcast_to(aligned.values.reshape(broadcast_shape), shape)
+
+
 def _analysis_mean_for_time(
     *,
     var_name: str,
@@ -224,10 +236,10 @@ def _analysis_mean_for_time(
 
     for nc_path in member_files:
         member_id = _member_id_from_output_nc(nc_path)
-        if member_id not in weights.index:
+        if member_id not in weights:
             continue
-        weight = float(weights.loc[member_id])
-        if not np.isfinite(weight) or weight <= 0.0:
+        weight = weights[member_id]
+        if np.isscalar(weight) and (not np.isfinite(weight) or weight <= 0.0):
             continue
         with xr.open_dataset(nc_path) as ds_m:
             if var_name not in ds_m.data_vars:
@@ -236,11 +248,13 @@ def _analysis_mean_for_time(
             if tuple(int(s) for s in da_m.shape) != shape:
                 continue
             arr = _as_nan_array(da_m)[target]
-        valid = np.isfinite(arr)
+            weight = _aligned_grid_weight(weight, da_m, [d for i, d in enumerate(da_m.dims) if i != time_axis], arr.shape)
+        valid = np.isfinite(arr) & (weight > 0)
         if not np.any(valid):
             continue
-        weighted_sum[valid] += arr[valid] * weight
-        weight_sum[valid] += weight
+        selected = weight if np.isscalar(weight) else weight[valid]
+        weighted_sum[valid] += arr[valid] * selected
+        weight_sum[valid] += selected
         matched += 1
 
     if matched == 0:
@@ -325,6 +339,9 @@ def _build_da_output_dataset(
             dtype=float,
         )
         propagation_weighting = "uniform"
+    elif isinstance(propagation_weights, dict):
+        member_weights = propagation_weights
+        propagation_weighting = "terrain_unit_prior_ledger"
     else:
         member_weights = pd.to_numeric(propagation_weights, errors="raise").reindex(member_ids)
         if member_weights.isna().any() or (member_weights < 0.0).any():
@@ -335,6 +352,7 @@ def _build_da_output_dataset(
         member_weights = member_weights.astype(float) / total_member_weight
         propagation_weighting = "pf_prior_ledger"
 
+    active_grid = sum(member_weights.values()) > 0 if isinstance(member_weights, dict) else None
     with xr.open_dataset(open_loop_nc) as ds_ol:
         out_vars: dict[str, xr.DataArray] = {}
         n_members = int(len(member_files))
@@ -354,14 +372,14 @@ def _build_da_output_dataset(
             arr_sum = np.zeros(shape, dtype=np.float64)
             arr_sum_sq = np.zeros(shape, dtype=np.float64)
             arr_weight_sum = np.zeros(shape, dtype=np.float64)
-            arr_count = np.zeros(shape, dtype=np.int32)
+            active = _aligned_grid_weight(active_grid, da_ol, da_ol.dims, shape) if active_grid is not None else None
             arr_min = np.full(shape, np.nan, dtype=np.float64)
             arr_max = np.full(shape, np.nan, dtype=np.float64)
 
             for nc_path in member_files:
                 member_id = _member_id_from_output_nc(nc_path)
-                member_weight = float(member_weights.loc[member_id])
-                if member_weight <= 0.0:
+                member_weight = member_weights[member_id]
+                if np.isscalar(member_weight) and member_weight <= 0.0:
                     continue
                 with xr.open_dataset(nc_path) as ds_m:
                     if var_name not in ds_m.data_vars:
@@ -378,15 +396,18 @@ def _build_da_output_dataset(
                         )
                         continue
                     arr = _as_nan_array(da_m)
-                    valid = np.isfinite(arr)
+                    member_weight = _aligned_grid_weight(member_weight, da_m, da_m.dims, arr.shape)
+                    extrema = np.where(active, arr, np.nan) if active is not None else arr
+                    arr_min = np.fmin(arr_min, extrema)
+                    arr_max = np.fmax(arr_max, extrema)
+                    valid = np.isfinite(arr) & (member_weight > 0)
                     if not np.any(valid):
                         continue
+                    if not np.isscalar(member_weight):
+                        member_weight = member_weight[valid]
                     arr_sum[valid] += arr[valid] * member_weight
                     arr_sum_sq[valid] += arr[valid] * arr[valid] * member_weight
                     arr_weight_sum[valid] += member_weight
-                    arr_count[valid] += 1
-                    arr_min = np.where(np.isnan(arr_min), arr, np.fmin(arr_min, arr))
-                    arr_max = np.where(np.isnan(arr_max), arr, np.fmax(arr_max, arr))
 
             with np.errstate(invalid="ignore", divide="ignore"):
                 arr_mean = np.full(shape, np.nan, dtype=np.float64)
@@ -742,12 +763,20 @@ def _build_project_da_output_dataset(step_dirs: Sequence[Path]) -> xr.Dataset | 
             for p in sorted(prior_root.glob("member_*"))
             if p.is_dir()
         ]
-        analysis_weights = _step_event_weights(Path(step_dir), events) if events else {}
-        propagation_ledger = load_prior_weights(
-            Path(step_dir),
-            [_member_id_from_output_nc(path) for path in member_ncs],
-        )
-        propagation_weights = propagation_ledger.set_index("member_id")["weight"]
+        if project_dir and uses_terrain_weights(project_dir):
+            members = [_member_id_from_output_nc(path) for path in member_ncs]
+            propagation_weights = member_weight_grids(step_dir, members, posterior=False)
+            analysis_weights = {}
+            if step_dir != step_dirs[-1]:
+                event = events[len(step_summaries)]
+                analysis_weights[pd.Timestamp(event.date)] = member_weight_grids(step_dir, members, posterior=True)
+        else:
+            analysis_weights = _step_event_weights(Path(step_dir), events) if events else {}
+            propagation_ledger = load_prior_weights(
+                Path(step_dir),
+                [_member_id_from_output_nc(path) for path in member_ncs],
+            )
+            propagation_weights = propagation_ledger.set_index("member_id")["weight"]
         ds = _build_da_output_dataset(
             open_loop_nc=open_loop_nc,
             member_ncs=member_ncs,

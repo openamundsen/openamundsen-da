@@ -415,6 +415,7 @@ def write_manifest(
     case_scores: pd.DataFrame,
     event_scores: pd.DataFrame,
     project_scores: pd.DataFrame,
+    status: str | None = None,
 ) -> Path:
     out = results_dir / "manifest.json"
     _ensure_parent(out)
@@ -433,5 +434,7 @@ def write_manifest(
             "These results do not replace future holdout, LOOCV, or OSSE validation."
         ),
     }
+    if status is not None:
+        payload["status"] = status
     out.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return out

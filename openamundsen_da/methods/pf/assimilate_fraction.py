@@ -48,9 +48,10 @@ from openamundsen_da.io.paths import (
     infer_setup_dir_from_project,
     open_loop_dir,
 )
-from openamundsen_da.methods.h_of_x.model_scf import compute_model_scf, load_hofx_from_project
-from openamundsen_da.methods.pf.fraction_support import ObservationSupportMask, load_observation_support_mask
-from openamundsen_da.methods.wet_snow.area import compute_model_wet_snow_fraction, compute_model_wet_snow_line
+from openamundsen_da.methods.h_of_x.model_scf import compute_model_scf_grid, load_hofx_from_project
+from openamundsen_da.methods.pf.fraction_support import load_observation_support_mask
+from openamundsen_da.methods.wet_snow.area import compute_model_wet_snow_grid, compute_model_wet_snow_line
+from openamundsen_da.util.roi_grid import SetupGridSpec
 from openamundsen_da.util.stats import gaussian_logpdf, normalize_log_weights, effective_sample_size, compute_obs_sigma
 from openamundsen_da.methods.pf.weights import combine_event_weights
 from openamundsen_da.core.env import _read_yaml_file
@@ -77,15 +78,6 @@ class LikelihoodParams:
     min_model_finite_fraction: float = 1.0
     min_wet_pixels_total: int = 0
     min_wet_bands: int = 0
-
-
-@dataclass(frozen=True)
-class FractionModelEvaluation:
-    value_model: float
-    value_model_full_roi: float
-    value_model_obs_support: float
-    full_roi_n_valid: int | None = None
-    obs_support_n_valid: int | None = None
 
 
 @dataclass(frozen=True)
@@ -332,6 +324,7 @@ def _read_obs(csv_path: Path, value_col: str, *, uncertainty_metric: str | None 
             )
         out["unc_n_valid"] = unc_n_valid
     for key in (
+        "source",
         "observation_time",
         "matched_model_time",
         "model_time_offset_seconds",
@@ -406,7 +399,8 @@ def assimilate_fraction_for_date(
     value_col: str,
     observable: str,
     obs_candidates: Sequence[Path],
-    model_eval: Callable[[Path, Path, datetime, ObservationSupportMask], FractionModelEvaluation],
+    model_eval: Callable[[Path, Path, datetime, SetupGridSpec], np.ndarray],
+    unit_grid: np.ndarray | None = None,
     sigma_mode: str = "formula",
     uncertainty_metric: str | None = None,
 ) -> pd.DataFrame:
@@ -433,93 +427,114 @@ def assimilate_fraction_for_date(
         value_col,
         uncertainty_metric=(uncertainty_metric if sigma_mode == "uncertainty_layer" else None),
     )
-    y = float(obs[value_col])
     model_time = _matched_model_time(obs, obs_path=obs_path, fallback=date)
     setup_dir = infer_setup_dir_from_project(project_dir)
-    lc_cfg = resolve_landcover_mask(setup_dir, project_dir)
-    support_info = load_observation_support_mask(
-        setup_dir=setup_dir,
-        project_dir=project_dir,
-        obs_csv=obs_path,
-        observable=observable,
-        landcover_cfg=lc_cfg,
+    support = load_observation_support_mask(
+        setup_dir=setup_dir, project_dir=project_dir, obs_csv=obs_path, observable=observable,
+        landcover_cfg=resolve_landcover_mask(setup_dir, project_dir),
+        with_uncertainty=sigma_mode == "uncertainty_layer",
     )
-    support_gate_triggered = support_info.coverage_ratio < float(lk.min_support_coverage_ratio)
-    support_gate_reason = (
-        f"obs_support_coverage_ratio<{lk.min_support_coverage_ratio:.4f}"
-        if support_gate_triggered
-        else ""
-    )
-    sigma = (
-        float("nan")
-        if support_gate_triggered
-        else _compute_sigma(
-            obs=obs,
-            y=y,
-            prm=lk,
-            sigma_mode=sigma_mode,
-            uncertainty_metric=uncertainty_metric,
-            obs_path=obs_path,
-        )
-    )
-
     members = list_member_dirs(step_dir / "ensembles", ensemble)
     if not members:
         raise RuntimeError(f"No members found under {step_dir}/ensembles/{ensemble}")
 
-    open_loop_model = model_eval(
-        default_results_dir(open_loop_dir(step_dir)),
-        aoi,
-        model_time,
-        support_info,
-    )
-    rows: list[dict] = []
-    for m in members:
-        results = default_results_dir(m)
-        model = model_eval(results, aoi, model_time, support_info)
-        r = y - float(model.value_model)
-        rows.append({
-            "member_id": m.name,
-            "value_model": float(model.value_model),
-            "value_model_full_roi": float(model.value_model_full_roi),
-            "value_model_obs_support": float(model.value_model_obs_support),
-            "value_obs": y,
-            "open_loop_value": float(open_loop_model.value_model),
-            "residual": r,
-            "full_roi_n_valid": model.full_roi_n_valid,
-            "obs_support_n_valid": model.obs_support_n_valid,
-            "obs_support_coverage_ratio": support_info.coverage_ratio,
-            "min_support_coverage_ratio": float(lk.min_support_coverage_ratio),
-            "support_gate_triggered": bool(support_gate_triggered),
-            "support_gate_reason": support_gate_reason,
-            "observation_time": obs.get("observation_time"),
-            "matched_model_time": model_time.isoformat(),
-            "model_time_offset_seconds": obs.get("model_time_offset_seconds"),
-            "time_source": obs.get("time_source"),
-            "time_quality": obs.get("time_quality"),
-        })
-
-    df = pd.DataFrame(rows)
-    df["sigma"] = sigma
-    if support_gate_triggered:
-        logL = np.zeros(len(df), dtype=float)
-        w = np.full(len(df), 1.0 / float(len(df)), dtype=float)
+    areas = support.footprint
+    if areas is None:
+        raise ValueError(f"Missing observation overlap areas for {observable}")
+    if unit_grid is None:
+        grid = np.ones(support.mask.shape, dtype=int)
+        units = np.array([1])
     else:
-        logL = gaussian_logpdf(df["residual"].to_numpy(), sigma)
-        w = normalize_log_weights(logL)
-    df["log_weight"] = logL
-    df["weight"] = w
-    ess = effective_sample_size(w)
-    logger.info(
-        "{} Assimilation | date={} members={} sigma={} support={:.3f} ESS={:.1f} gate={}",
-        observable,
-        date.strftime("%Y-%m-%d"),
-        len(rows),
-        "nan" if support_gate_triggered else f"{sigma:.3f}",
-        support_info.coverage_ratio,
-        ess,
-        support_gate_triggered,
+        grid = np.asarray(unit_grid)
+        if grid.shape != support.mask.shape or not np.issubdtype(grid.dtype, np.integer) or (grid < 0).any():
+            raise ValueError("Terrain unit IDs must be a nonnegative integer grid matching the model")
+        units = np.unique(grid[grid > 0])
+    eligible = support.eligible_mask & (grid > 0)
+    ids = grid[eligible]
+    size = int(units.max()) + 1
+    counts = np.bincount(ids, minlength=size)
+
+    def totals(field):
+        return np.bincount(ids, weights=field[eligible], minlength=size)
+
+    valid_area = totals(areas.valid_area)
+    observed_area = totals(areas.positive_area)
+    eligible_area = counts * areas.cell_area
+    cloudy_area = totals(areas.cloud_area)
+    pixel_count = totals(areas.pixel_equivalents)
+    obs_values = np.divide(observed_area, valid_area, out=np.full(size, np.nan), where=valid_area > 0)
+    coverage = np.divide(valid_area, eligible_area, out=np.zeros(size), where=eligible_area > 0)
+    accepted = (valid_area > 0) & (coverage + 1e-12 >= lk.min_support_coverage_ratio)
+    reasons = np.select(
+        [eligible_area == 0, valid_area == 0, ~accepted],
+        ["no_eligible_area", "no_valid_observed_area", "insufficient_coverage"],
+        default="accepted",
     )
+    support_count = totals(support.mask)
+    sigma = np.full(size, np.nan)
+    for u in units[accepted[units]]:
+        unit_obs = {
+            "n_valid": pixel_count[u],
+            "cloud_fraction": cloudy_area[u] / (cloudy_area[u] + valid_area[u]),
+        }
+        if sigma_mode == "uncertainty_layer":
+            cells = (grid == u) & support.mask
+            if uncertainty_metric == "unc_mean":
+                unit_obs[uncertainty_metric] = areas.uncertainty_sum[cells].sum() / valid_area[u]
+            elif uncertainty_metric == "unc_min":
+                unit_obs[uncertainty_metric] = areas.uncertainty_min[cells].min()
+            elif uncertainty_metric == "unc_max":
+                unit_obs[uncertainty_metric] = areas.uncertainty_max[cells].max()
+            else:
+                raise ValueError(f"Unsupported uncertainty metric: {uncertainty_metric}")
+        sigma[u] = _compute_sigma(
+            obs=unit_obs, y=obs_values[u], prm=lk, sigma_mode=sigma_mode,
+            uncertainty_metric=uncertainty_metric, obs_path=obs_path,
+        )
+
+    def evaluate(results):
+        field = model_eval(results, aoi, model_time, support.grid_spec)
+        if field.shape != grid.shape:
+            raise ValueError(f"Model grid shape {field.shape} differs from observation support {grid.shape}")
+        finite = np.isfinite(field)
+        if np.any(~finite & support.mask & accepted[grid]):
+            raise ValueError(f"Nonfinite modeled {observable} on the accepted observation footprint in {results}")
+        n_full = totals(finite)
+        n_valid = totals(finite & support.mask)
+        values = np.where(finite, field, 0)
+        full = np.divide(totals(values), n_full, out=np.full(size, np.nan), where=n_full > 0)
+        model = np.divide(totals(values * areas.valid_area), valid_area, out=np.full(size, np.nan), where=valid_area > 0)
+        model[n_valid != support_count] = np.nan
+        return model, full, n_full, n_valid
+
+    open_loop, *_ = evaluate(default_results_dir(open_loop_dir(step_dir)))
+    rows = []
+    for member in members:
+        model, full, n_full, n_valid = evaluate(default_results_dir(member))
+        for u in units:
+            reason = reasons[u]
+            residual = obs_values[u] - model[u]
+            log_likelihood = float(gaussian_logpdf(residual, sigma[u])) if accepted[u] else np.nan
+            rows.append({
+                "unit_id": u, "member_id": member.name, "value_model": model[u],
+                "value_model_full_roi": full[u], "value_model_obs_support": model[u], "value_obs": obs_values[u],
+                "open_loop_value": open_loop[u], "residual": residual, "sigma": sigma[u],
+                "full_roi_n_valid": int(n_full[u]), "obs_support_n_valid": int(n_valid[u]),
+                "valid_area_m2": valid_area[u], "eligible_area_m2": eligible_area[u],
+                "observed_positive_area_m2": observed_area[u], "cloud_area_m2": cloudy_area[u],
+                "valid_pixel_equivalents": pixel_count[u], "obs_support_coverage_ratio": coverage[u],
+                "min_support_coverage_ratio": lk.min_support_coverage_ratio, "accepted": bool(accepted[u]),
+                "reason": reason, "support_gate_triggered": not accepted[u],
+                "support_gate_reason": "" if accepted[u] else reason, "log_likelihood": log_likelihood,
+                "log_weight": log_likelihood if accepted[u] else 0.0,
+                "source": obs.get("source"), "observation_time": obs.get("observation_time"),
+                "matched_model_time": model_time.isoformat(), "model_time_offset_seconds": obs.get("model_time_offset_seconds"),
+                "time_source": obs.get("time_source"), "time_quality": obs.get("time_quality"),
+            })
+    df = pd.DataFrame(rows)
+    df["weight"] = df.groupby("unit_id")["log_weight"].transform(lambda w: normalize_log_weights(w.to_numpy()))
+    if unit_grid is None:
+        df = df.drop(columns=["unit_id", "log_likelihood"])
     return df
 
 
@@ -533,6 +548,7 @@ def assimilate_scf_for_date(
     landcover_cfg: LandcoverMaskConfig | None = None,
     obs_csv: Optional[Path] = None,
     product: str | None = None,
+    unit_grid: np.ndarray | None = None,
 ) -> pd.DataFrame:
     """Backward-compatible wrapper: SCF-specific assimilation for one date."""
     project_dir = infer_project_dir(step_dir)
@@ -563,26 +579,12 @@ def assimilate_scf_for_date(
         results_dir: Path,
         aoi_path: Path,
         dt: datetime,
-        support_info: ObservationSupportMask,
-    ) -> FractionModelEvaluation:
-        out = compute_model_scf(
-            setup_dir=setup_dir,
-            project_dir=project_dir,
-            results_dir=results_dir,
-            aoi_path=aoi_path,
-            landcover_cfg=lc_cfg,
-            date=dt,
-            variable=variable,  # type: ignore[arg-type]
-            method=("logistic" if method == "logistic" else "depth_threshold"),  # type: ignore[arg-type]
-            params=hofx_params,
-            support_mask=support_info.mask,
-        )
-        return FractionModelEvaluation(
-            value_model=float(out["scf"]),
-            value_model_full_roi=float(out["scf_full_roi"]),
-            value_model_obs_support=float(out["scf"]),
-            full_roi_n_valid=int(out["n_valid_full_roi"]),
-            obs_support_n_valid=int(out["n_valid"]),
+        spec: SetupGridSpec,
+    ) -> np.ndarray:
+        return compute_model_scf_grid(
+            setup_dir=setup_dir, project_dir=project_dir, results_dir=results_dir,
+            aoi_path=aoi_path, landcover_cfg=lc_cfg, date=dt,
+            variable=variable, method=method, params=hofx_params, expected_grid=spec,
         )
 
     df = assimilate_fraction_for_date(
@@ -595,7 +597,7 @@ def assimilate_scf_for_date(
         value_col="scf",
         observable="scf",
         obs_candidates=obs_candidates,
-        model_eval=_model_eval,
+        model_eval=_model_eval, unit_grid=unit_grid,
         sigma_mode=(unc_cfg.sigma_mode if unc_cfg.enabled else "formula"),
         uncertainty_metric=(unc_cfg.aggregate_metric if unc_cfg.sigma_mode == "uncertainty_layer" else None),
     )
@@ -614,6 +616,7 @@ def assimilate_wet_snow_for_date(
     landcover_cfg: LandcoverMaskConfig | None = None,
     obs_csv: Optional[Path] = None,
     product: str | None = None,
+    unit_grid: np.ndarray | None = None,
 ) -> pd.DataFrame:
     """Wet-snow assimilation for one date (Sentinel-1 AOI fraction)."""
     project_dir = infer_project_dir(step_dir)
@@ -642,23 +645,10 @@ def assimilate_wet_snow_for_date(
         results_dir: Path,
         aoi_path: Path,
         dt: datetime,
-        support_info: ObservationSupportMask,
-    ) -> FractionModelEvaluation:
-        out = compute_model_wet_snow_fraction(
-            setup_dir=setup_dir,
-            project_dir=project_dir,
-            results_dir=results_dir,
-            aoi_path=aoi_path,
-            landcover_cfg=lc_cfg,
-            date=dt,
-            support_mask=support_info.mask,
-        )
-        return FractionModelEvaluation(
-            value_model=float(out["wet_fraction"]),
-            value_model_full_roi=float(out["wet_fraction_full_roi"]),
-            value_model_obs_support=float(out["wet_fraction"]),
-            full_roi_n_valid=int(out["n_valid_full_roi"]),
-            obs_support_n_valid=int(out["n_valid"]),
+        spec: SetupGridSpec,
+    ) -> np.ndarray:
+        return compute_model_wet_snow_grid(
+            results_dir=results_dir, aoi_path=aoi_path, landcover_cfg=lc_cfg, date=dt, expected_grid=spec,
         )
 
     df = assimilate_fraction_for_date(
@@ -671,7 +661,7 @@ def assimilate_wet_snow_for_date(
         value_col="wet_snow_fraction",
         observable="wet_snow",
         obs_candidates=obs_candidates,
-        model_eval=_model_eval,
+        model_eval=_model_eval, unit_grid=unit_grid,
         sigma_mode=(unc_cfg.sigma_mode if unc_cfg.enabled else "formula"),
         uncertainty_metric=(unc_cfg.aggregate_metric if unc_cfg.sigma_mode == "uncertainty_layer" else None),
     )

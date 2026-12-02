@@ -283,3 +283,60 @@ def test_load_benchmark_config_rejects_non_positive_station_score_sigma_threshol
 
     with pytest.raises(ValueError, match="score_station_sigma_threshold"):
         pipeline_mod.load_benchmark_config(project_dir)
+
+
+def test_all_rejected_terrain_events_publish_zero_cases_and_remove_stale_plot(tmp_path, monkeypatch):
+    import json
+    import pandas as pd
+
+    from openamundsen_da.methods.pf.terrain_analysis import analyze_terrain_event
+
+    setup, project, step = _setup_project(tmp_path)
+    _write_yaml(setup / "demo.yml", "resolution: 100\ntimestep: 1h\ntimezone: 0")
+    config_path = project / f"{project.name}.yml"
+    _write_yaml(config_path, """
+        start_date: '2023-01-01'
+        end_date: '2023-01-02'
+        data_assimilation:
+          spatial_mode: semi_distributed
+          assimilation_events:
+            - {date: '2023-01-02', variable: scf, product: optical}
+    """)
+    monkeypatch.setattr(pipeline_mod, "ensure_benchmark_prerequisites", lambda **kwargs: None)
+    kwargs = dict(project_dir=project, setup_dir=setup, plots=False)
+    members = ["member_001", "member_002"]
+    evidence = pd.DataFrame({
+        "unit_id": [1, 1], "member_id": members, "accepted": False,
+        "reason": "no_valid_observed_area", "log_likelihood": float("nan"),
+        "value_obs": float("nan"), "value_model": float("nan"), "open_loop_value": float("nan"),
+        "matched_model_time": "2023-01-02T00:00:00",
+    })
+    analysis = dict(step_dir=step, previous_step_dir=None, unit_ids=[1], member_ids=members,
+                    seed=10, ess_threshold=1.5, overwrite=True)
+    with pytest.raises(FileNotFoundError, match="Missing terrain analysis manifest"):
+        pipeline_mod.run_project_benchmark(**kwargs)
+
+    analyze_terrain_event(**analysis, event_key="2023-01-02:scf", evidence=evidence)
+    stale = pipeline_mod.project_plot_assim_scores_dir(project) / "performance_scores.png"
+    _touch(stale)
+    outputs = pipeline_mod.run_project_benchmark(**kwargs)
+    manifest = json.loads(outputs["manifest"].read_text())
+    assert manifest["status"] == "no_accepted_observations"
+    assert manifest["case_rows"] == manifest["event_rows"] == manifest["project_rows"] == 0
+    assert not stale.exists()
+    for path in outputs.values():
+        if path.suffix == ".csv":
+            assert pd.read_csv(path).empty
+    assert {"score_set", "representation", "crpss", "ner", "zskill"} <= set(pd.read_csv(outputs["event_scores"]).columns)
+
+    # Simulate case extraction unexpectedly losing genuinely accepted observations.
+    monkeypatch.setattr(pipeline_mod, "extract_continuous_cases", lambda **kwargs: [])
+    monkeypatch.setattr(pipeline_mod, "extract_analysis_cases", lambda **kwargs: [])
+    analyze_terrain_event(**analysis, event_key="2023-01-02:scf",
+                          evidence=evidence.assign(accepted=True, reason="accepted", log_likelihood=0.))
+    with pytest.raises(ValueError, match="no usable observation/model cases"):
+        pipeline_mod.run_project_benchmark(**kwargs)
+    analyze_terrain_event(**analysis, event_key="2023-01-02:scf", evidence=evidence)
+    config_path.write_text(config_path.read_text().replace("semi_distributed", "domain_wide"))
+    with pytest.raises(ValueError, match="no usable observation/model cases"):
+        pipeline_mod.run_project_benchmark(**kwargs)

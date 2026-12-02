@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from openamundsen_da.planner.validation import planner_input_paths, project_event_rows, reviewed_schedule
+from openamundsen_da.terrain_units import terrain_unit_config
 from openamundsen_da.exceptions import ProjectValidationError
 from openamundsen_da.io.paths import find_project_yaml, find_setup_yaml
 from openamundsen_da.util.station_da import is_station_variable
@@ -41,6 +42,8 @@ _DA_KEYS = {
     "restart",
     "station",
     "subdomain_event_filter",
+    "terrain_units",
+    "spatial_mode",
     "uncertainty",
     "wet_snow",
     "wet_snow_line",
@@ -316,6 +319,15 @@ def _validate_observation_product(
 def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
     da = _mapping(project.get("data_assimilation"), path="project.data_assimilation", errors=errors)
     _unknown_keys(da, _DA_KEYS, path="project.data_assimilation", errors=errors)
+    spatial_mode = da.get("spatial_mode", "domain_wide")
+    if spatial_mode not in ("domain_wide", "semi_distributed"):
+        errors.append("data_assimilation.spatial_mode must be domain_wide or semi_distributed")
+    if spatial_mode == "semi_distributed" and "terrain_units" not in da:
+        errors.append("semi_distributed mode requires data_assimilation.terrain_units")
+    try:
+        terrain_unit_config(da)
+    except ValueError as exc:
+        errors.append(str(exc))
     if "subdomain_event_filter" in da:
         errors.append(
             "project.data_assimilation.subdomain_event_filter is no longer supported. "
@@ -370,6 +382,8 @@ def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
         if variable == "wet_snow_fraction":
             errors.append(f"{path}.variable uses removed alias 'wet_snow_fraction'; use 'wet_snow'")
             variable = "wet_snow"
+        if spatial_mode == "semi_distributed" and variable == "wet_snow_line":
+            errors.append(f"{path}: wet_snow_line is unsupported in semi_distributed mode")
         variables.add(variable)
         if not is_station_variable(variable):
             _required(event, "product", path=path, errors=errors)

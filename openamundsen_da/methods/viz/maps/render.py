@@ -521,7 +521,7 @@ def _render_panel(
         return _render_overview_panel(ax, panel=panel, context=context, label=label, defaults=defaults)
     if panel.kind == "roi":
         return _render_roi_panel(ax, panel=panel, context=context, extent=extent, label=label, defaults=defaults)
-    if panel.kind in {"hillshade", "dem", "aspect", "svf", "srf", "landcover"}:
+    if panel.kind in {"hillshade", "dem", "aspect", "svf", "srf", "landcover", "terrain_units"}:
         return _render_static_panel(
             ax,
             panel=panel,
@@ -714,9 +714,10 @@ def render_map_recipe(
         figure_title_size = _layout_module._TITLE_SIZE_OVERRIDE or 8.6 * _layout_module._STYLE_SCALE
         title_artist = fig.suptitle(recipe.figure_title, y=0.988, fontsize=figure_title_size)
 
+    standalone_terrain = len(recipe.panels) == 1 and recipe.panels[0].kind == "terrain_units"
     title_letters = iter(ascii_lowercase)
     panel_labels: list[str | None] = [
-        None if panel.kind in _SUPPORT_PANEL_KINDS else next(title_letters)
+        None if panel.kind in _SUPPORT_PANEL_KINDS or standalone_terrain else next(title_letters)
         for panel in recipe.panels
     ]
 
@@ -785,7 +786,7 @@ def render_map_recipe(
             title_artist.set_y(min(1.03, top_row + _figure_title_gap(fig, populated_axes)))
     force_figure_text_black(fig, axes)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    save_figure_png(fig, output_path, bbox_inches="tight", pad_inches=0.0, target_size_in=target_size_in)
+    save_figure_png(fig, output_path, bbox_inches="tight", pad_inches=0.04 if standalone_terrain else 0.0, target_size_in=target_size_in)
     plt.close(fig)
     return output_path
 

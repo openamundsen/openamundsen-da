@@ -331,3 +331,35 @@ def test_point_temp_validation_failure_preserves_accepted_target(tmp_path: Path,
     with pytest.raises(ValueError, match="bad temp"):
         write_project_ensemble_points(project)
     assert target.read_bytes() == b"accepted"
+
+
+def test_wsla_gate_reason_survives_compaction(tmp_path: Path) -> None:
+    project = tmp_path / "setup/projects/demo"
+    step = project / "steps/step_00"
+    step.mkdir(parents=True)
+    (project / "demo.yml").write_text("start_date: 2023-01-01\n")
+    (step / "step_00.yml").write_text("start_date: 2023-01-01\n")
+    filename = "point_wet_snow_line_roi.csv"
+    field = "wet_snow_line_gate_reason"
+    for member in ("open_loop", "member_001"):
+        root = step / "ensembles/prior" / member / "results"
+        root.mkdir(parents=True)
+        (root / filename).write_text(
+            f"time,wet_snow_line,{field}\n2023-01-01,,no_wet_pixels\n2023-01-02,1500,\n"
+        )
+    output = write_project_ensemble_points(project)
+    with netCDF4.Dataset(output) as ds:
+        assert ds[field].flag_meanings == "accepted no_valid_pixels no_wet_pixels no_crossing_fraction"
+        np.testing.assert_array_equal(ds[field][:, 0, 0], [2, 0])
+    restored = load_compact_point_series(project, point_filename=filename, member="member_001", variable=field)
+    assert restored.tolist() == ["no_wet_pixels", ""]
+
+    later = project / "steps/step_01"
+    later.mkdir()
+    (later / "step_01.yml").write_text("start_date: 2023-01-02\n")
+    for member in ("open_loop", "member_001"):
+        root = later / "ensembles/prior" / member / "results"
+        root.mkdir(parents=True)
+        (root / filename).write_text(f"time,wet_snow_line,{field}\n2023-01-02,,no_crossing_fraction\n")
+    with pytest.raises(ValueError, match="Conflicting WSLA gate reasons"):
+        write_project_ensemble_points(project)

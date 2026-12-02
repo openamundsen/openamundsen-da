@@ -3122,6 +3122,89 @@ def test_aspect_panel_uses_horizontal_radian_colorbar(tmp_path: Path) -> None:
         plt.close(fig)
 
 
+@pytest.mark.parametrize(("sector_count", "sectors"), [(4, "N E S W"), (8, "N NE E SE S SW W NW")])
+def test_terrain_units_map_uses_raster_membership_and_class_lookup(tmp_path: Path, sector_count: int, sectors: str) -> None:
+    setup_dir, project_dir = _build_project_fixture(tmp_path)
+    # Terrain-unit maps should also work before the model runs on vector-only setups.
+    (project_dir / "results" / "grids" / "da_output_grids.nc").unlink()
+    grids = setup_dir / "custom_grids"
+    (grids / "lc_demo_100.asc").unlink()
+    (grids / "roi_demo_100.asc").unlink()
+    prepared = project_dir / "results" / "terrain_units"
+    ids = np.array([[1, 2, 3, 4], [5, 0, 0, 4], [3, 5, 0, 0], [2, 0, 0, 1]], dtype=np.int32)
+    _write_grid(prepared / "terrain_units.tif", ids, transform=from_origin(0, 400, 100, 100), nodata=0)
+    (prepared / "terrain_units.csv").write_text(
+        "unit_id,elevation_min_m,elevation_max_m,slope_class,aspect_sector,cell_count\n"
+        "1,2000,2200,lt10,all,2\n"
+        "2,2000,2200,10to30,N,2\n"
+        "3,2000,2200,ge30,N,2\n"
+        "4,2200,2400,ge30,N,2\n"
+        "5,2000,2200,ge30,E,2\n"
+        "6,2000,2200,ge30,S,0\n"
+    )
+    project_yaml = project_dir / "project_demo.yml"
+    cfg = _read_yaml_file(project_yaml)
+    cfg["data_assimilation"]["terrain_units"] = {"elevation_band_m": 200, "aspect_sectors": sector_count, "slope_classes": True}
+    project_yaml.write_text(yaml.safe_dump(cfg))
+    context = load_static_context(project_dir)
+    from matplotlib.contour import QuadContourSet
+
+    fig, ax = plt.subplots()
+    try:
+        artifact = render_module._render_static_panel(
+            ax, panel=MapPanelSpec(kind="terrain_units", row=0, col=0, show_station_marker=True),
+            context=context, extent=buffered_extent(context), label=None, defaults=MapDefaults(),
+            figure_horizontal_default=True,
+        )
+        assert ax.get_title(loc="left") == "Terrain units (n = 5)"
+        assert ax.get_xlabel().splitlines() == [
+            f"Elevation bands: 200 m · Aspect sectors: {sectors}", "Slope classes: <10° (aspects pooled), 10–<30°, ≥30°",
+        ]
+        contours = [c for c in ax.collections if isinstance(c, QuadContourSet)]
+        assert not contours
+        assert list(ax.images) == [artifact["mappable"]]
+        assert artifact["mappable"].get_alpha() == 1.0
+        image = artifact["mappable"]
+        np.testing.assert_array_equal(np.ma.getmaskarray(image.get_array()), ids == 0)
+        np.testing.assert_array_equal(image.get_array().compressed(), ids[ids != 0] - 1)
+        assert len(set(image.cmap.colors)) == 5
+        assert image.cmap.colors[0] == image.cmap(image.get_array()[3, 3])[:3]
+        assert not ax.child_axes
+    finally:
+        plt.close(fig)
+
+    output = runner_module.render_prepared_terrain_map(project_dir)
+    assert output == project_dir / "results" / "maps" / "terrain_units.png"
+    prepared_png = output.read_bytes()
+    assert render_project_maps(project_dir=project_dir, names={"terrain_units"}) == [output]
+    assert output.read_bytes() == prepared_png
+    assert not (grids / "roi_demo_100.asc").exists()
+
+    _write_roi_vector(setup_dir / "env" / "roi.gpkg", bounds=(0.0, 0.0, 200.0, 300.0))
+    runner_module.render_prepared_terrain_map(project_dir)
+    assert output.read_bytes() != prepared_png
+    np.testing.assert_allclose(load_static_context(project_dir).roi_gdf.total_bounds, [0, 0, 200, 300])
+
+
+def test_terrain_unit_map_without_slope_subdivision(tmp_path: Path) -> None:
+    _, project_dir = _build_project_fixture(tmp_path)
+    prepared = project_dir / "results" / "terrain_units"
+    _write_grid(prepared / "terrain_units.tif", np.ones((4, 4), dtype=np.int32),
+                transform=from_origin(0, 400, 100, 100), nodata=0)
+    (prepared / "terrain_units.csv").write_text(
+        "unit_id,elevation_min_m,elevation_max_m,slope_class,aspect_sector,cell_count\n"
+        "1,2000,2200,all,all,16\n"
+    )
+    fig, ax = plt.subplots()
+    try:
+        image, count = panel_renderers_module.draw_terrain_units(ax, load_static_context(project_dir))
+        assert count == 1
+        assert len(image.cmap.colors) == 1
+        assert not ax.child_axes
+    finally:
+        plt.close(fig)
+
+
 def test_landcover_panel_broad_grouping_collapses_native_classes(tmp_path: Path) -> None:
     _setup_dir, project_dir = _build_project_fixture(tmp_path)
     context = load_static_context(project_dir)

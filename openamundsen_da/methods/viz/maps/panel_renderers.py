@@ -30,11 +30,13 @@ from openamundsen_da.io.paths import (
 )
 from openamundsen_da.methods.h_of_x.model_scf import compute_model_scf_binary_grid, load_hofx_from_project
 from openamundsen_da.util.map_support import (
+    WET_SNOW_MODEL_CODES as _WET_SNOW_MODEL_CODES,
     load_map_support_field,
     validate_map_support,
     write_map_support,
 )
 from openamundsen_da.methods.pf.weights import load_prior_weights
+from openamundsen_da.util.terrain_weights import member_weight_grids, uses_terrain_weights
 from openamundsen_da.methods.viz.fraction_series import load_fraction_series, load_open_loop_fraction_series
 from openamundsen_da.methods.viz.theme import da_variable_line_color
 from openamundsen_da.observer.summary_paths import resolve_fraction_summary_path
@@ -68,6 +70,7 @@ from openamundsen_da.methods.viz.maps.layout import (
     axis_height_inches,
     axis_width_inches,
     buffered_extent,
+    draw_axes_title,
     draw_map_grid_overlay,
     extract_unit_title,
     horizontal_legend_gap_axes,
@@ -152,6 +155,7 @@ from openamundsen_da.methods.viz.wet_snow_fields import (
     elevation_band_fraction_map as _elevation_band_fraction_map,
     wet_snow_line_from_fraction as _wet_snow_line_from_fraction,
 )
+from openamundsen_da.methods.viz.maps.terrain_units import draw_terrain_units
 from openamundsen_da.util.landcover_mask import resolve_landcover_mask
 from openamundsen_da.util.roi_grid import ensure_setup_roi_vector
 from openamundsen_da.methods.wet_snow.classify import CLASSIFICATION_METHOD_AMOUNT, load_wet_snow_classification_config
@@ -171,7 +175,6 @@ _COLORBAR_PANEL_UNIT_HEADER_HEIGHT_AXES = 0.20
 _COLORBAR_PANEL_UNIT_HEADER_GAP_AXES = 0.03
 _COLORBAR_PANEL_POSTER_TICKS_ENABLED = False
 _ELEVATION_BAND_WSF_CMAP = _FRACTION_MODEL_CMAP
-_WET_SNOW_MODEL_CODES = (110, 125)
 _SCF_BINARY_CMAP = ListedColormap(["#efefef", "#111111"], name="scf_binary")
 
 
@@ -272,6 +275,8 @@ def field_array(context: StaticContext, field: str) -> np.ndarray:
     if token == "dem":
         return context.dem
     if token == "landcover":
+        if context.landcover is None:
+            raise FileNotFoundError(f"Static field 'landcover' is not available for setup {context.setup_dir}")
         return context.landcover
     if token == "svf":
         if context.svf is None:
@@ -656,7 +661,7 @@ def classified_display_labels(
     observation_loader: Callable[..., ObservationScene] = load_observation_scene,
 ) -> list[str]:
     if panel.kind == "landcover":
-        masked_landcover = np.ma.masked_array(context.landcover, mask=~context.roi_mask)
+        masked_landcover = np.ma.masked_array(field_array(context, "landcover"), mask=~context.roi_mask)
         present_codes = {int(value) for value in masked_landcover.compressed() if np.isfinite(value)}
         return [
             item.label
@@ -1410,6 +1415,28 @@ def render_static_panel(
     show_stations_elev = resolve_panel_toggle(panel.show_stations_elev, False)
     panel_grid_extent = grid_extent(context)
 
+    if panel.kind == "terrain_units":
+        apply_map_axis_style(ax, extent, title=None, show_grid=show_grid, show_y_ticklabels=panel.col == 0)
+        shade_dem = context.hillshade_dem if context.hillshade_dem is not None else context.dem
+        show_shade = resolve_flag(panel.show_hillshade, defaults, "show_hillshade", False) and min(shade_dem.shape) >= 2
+        if show_shade:
+            mode = resolve_hillshade_extent(panel, defaults, builtin="full")
+            source = hillshade_underlay if mode == "roi" else hillshade
+            ax.imshow(source(context, derived_cache=derived_cache), cmap="Greys_r",
+                      extent=hillshade_extent(context), origin="upper", interpolation=_HILLSHADE_INTERPOLATION,
+                      vmin=0, vmax=1, zorder=0)
+        image, count = draw_terrain_units(ax, context)
+        apply_common_overlays(
+            ax, context=context, panel=panel, extent=extent, show_roi=show_roi,
+            show_station_marker=show_station_marker, show_stations_name=show_stations_name,
+            show_stations_elev=show_stations_elev,
+        )
+        title = f"{panel.title or 'Terrain units'} (n = {count})"
+        draw_axes_title(ax, panel_title(label, title))
+        draw_panel_extras(ax, panel=panel, defaults=defaults, extent=extent, date=panel_date(panel, defaults), resolve_flag=resolve_flag)
+        draw_map_grid_overlay(ax, show_grid=show_grid)
+        return {"mappable": image}
+
     if panel.kind == "hillshade":
         shade = hillshade(context, derived_cache=derived_cache)
         if shade.shape == context.roi_mask.shape:
@@ -1976,7 +2003,15 @@ def _load_wet_snow_mask(path: Path) -> np.ndarray:
         return src.read(1)
 
 
+def _terrain_weight_stack(step_dir: Path, members: list[Path], *, posterior: bool) -> np.ndarray:
+    ids = [member.name for member in members]
+    grids = member_weight_grids(step_dir, ids, posterior=posterior)
+    return np.stack([grids[member].values for member in ids])
+
+
 def _prior_member_weights(step_dir: Path, member_dirs: list[Path]) -> np.ndarray:
+    if uses_terrain_weights(step_dir.parent.parent):
+        return _terrain_weight_stack(step_dir, member_dirs, posterior=False)
     member_ids = [member.name for member in member_dirs]
     try:
         ledger = load_prior_weights(step_dir, member_ids)
@@ -1992,7 +2027,12 @@ def _prior_member_weights(step_dir: Path, member_dirs: list[Path]) -> np.ndarray
 def _weighted_probability_stack(stack: np.ndarray, weights: np.ndarray) -> np.ndarray:
     if stack.ndim < 2 or stack.shape[0] != len(weights):
         raise ValueError("Probability stack and PF weights are misaligned")
-    shaped_weights = weights.reshape((len(weights),) + (1,) * (stack.ndim - 1))
+    if weights.ndim == 1:
+        shaped_weights = weights.reshape((len(weights),) + (1,) * (stack.ndim - 1))
+    elif weights.shape == stack.shape:
+        shaped_weights = weights
+    else:
+        raise ValueError("Spatial PF weights and observation grid shapes differ")
     valid = np.isfinite(stack)
     weight_sum = np.sum(np.where(valid, shaped_weights, 0.0), axis=0)
     weighted_sum = np.sum(np.where(valid, stack * shaped_weights, 0.0), axis=0)
@@ -2054,10 +2094,11 @@ def _wet_snow_model_classified_array(
         classified[mask == 0] = float(_WET_SNOW_MODEL_CODES[1])
     elif source in {"ensemble_mean", "posterior"}:
         member_masks: list[np.ndarray] = []
-        ensemble = "prior" if source == "ensemble_mean" else "posterior"
+        local_posterior = source == "posterior" and uses_terrain_weights(context.project_dir)
+        ensemble = "prior" if source == "ensemble_mean" or local_posterior else "posterior"
         member_dirs = list_member_dirs(step_dir, ensemble)
         for member_dir in member_dirs:
-            source_member_dir = resolve_member_source_dir(member_dir) if source == "posterior" else member_dir
+            source_member_dir = resolve_member_source_dir(member_dir) if ensemble == "posterior" else member_dir
             mask_path = _wet_snow_mask_path(
                 default_results_dir(source_member_dir), date
             )
@@ -2065,7 +2106,9 @@ def _wet_snow_model_classified_array(
         if not member_masks:
             raise FileNotFoundError(f"Missing {ensemble} members for wet-snow ensemble map in {step_dir}")
         stack = np.stack([np.where(mask == 255, np.nan, mask.astype(float)) for mask in member_masks], axis=0)
-        if ensemble == "prior":
+        if local_posterior:
+            wet_fraction = _weighted_probability_stack(stack, _terrain_weight_stack(step_dir, member_dirs, posterior=True))
+        elif ensemble == "prior":
             wet_fraction = _weighted_probability_stack(stack, _prior_member_weights(step_dir, member_dirs))
         else:
             wet_fraction = _weighted_probability_stack(
@@ -2229,11 +2272,18 @@ def _posterior_weighted_wet_fraction_array(
         return retained
 
     step_dir = _step_dir_for_date(context.project_dir, date)
-    weights = _posterior_da_weights(context, date, variable=resolved_weights_variable)
+    local = uses_terrain_weights(context.project_dir)
+    weights = None if local else _posterior_da_weights(context, date, variable=resolved_weights_variable)
     member_masks: list[np.ndarray] = []
     member_weights: list[float] = []
 
-    if weights is not None:
+    if local:
+        member_dirs = list_member_dirs(step_dir, "prior")
+        weight_arr = _terrain_weight_stack(step_dir, member_dirs, posterior=True)
+        for member in member_dirs:
+            mask = _load_wet_snow_mask(_wet_snow_mask_path(default_results_dir(member), date))
+            member_masks.append(np.where(mask == 255, np.nan, mask.astype(float)))
+    elif weights is not None:
         prior_members = {member_dir.name: member_dir for member_dir in list_member_dirs(step_dir, "prior")}
         for member_id, weight in weights.items():
             member_dir = prior_members.get(str(member_id))
@@ -2257,15 +2307,9 @@ def _posterior_weighted_wet_fraction_array(
         raise FileNotFoundError(f"Missing weighted posterior members for wet snow line altitude (WSLA) map in {step_dir}")
 
     stack = np.stack(member_masks, axis=0)
-    weight_arr = np.asarray(member_weights, dtype=float)
-    valid_weight = np.sum(np.where(np.isfinite(stack), weight_arr[:, None, None], 0.0), axis=0)
-    wet_weight = np.nansum(stack * weight_arr[:, None, None], axis=0)
-    wet_fraction = np.divide(
-        wet_weight,
-        valid_weight,
-        out=np.full(valid_weight.shape, np.nan, dtype=float),
-        where=valid_weight > 0.0,
-    )
+    if not local:
+        weight_arr = np.asarray(member_weights, dtype=float)
+    wet_fraction = _weighted_probability_stack(stack, weight_arr)
     wet_fraction = np.asarray(wet_fraction, dtype=float)
     wet_fraction[~context.roi_mask] = np.nan
     if derived_cache is not None:
@@ -2615,6 +2659,8 @@ def _single_domain_scf_model_probability_array(
         stack = np.stack(member_fields, axis=0)
         if source == "prior_probability":
             weights = _prior_member_weights(step_dir, member_dirs)
+        elif uses_terrain_weights(context.project_dir):
+            weights = _terrain_weight_stack(step_dir, member_dirs, posterior=True)
         else:
             posterior = _posterior_da_weights(context, date)
             if posterior is None:

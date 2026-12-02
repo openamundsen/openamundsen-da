@@ -11,12 +11,14 @@ import pandas as pd
 
 from openamundsen_da.io.paths import (
     default_results_dir,
+    infer_setup_dir_from_project,
     list_member_dirs,
     list_step_dirs,
     project_result_overview_output_path,
     read_step_config,
 )
 from openamundsen_da.methods.pf.weights import load_prior_weights
+from openamundsen_da.util.terrain_weights import unit_weight_table, uses_terrain_weights
 from openamundsen_da.util.stats import (
     effective_sample_size,
     normalize_weights,
@@ -202,6 +204,16 @@ def load_named_member_series(
     return stitched_members
 
 
+def terrain_point_units(project_dir: Path) -> dict[str, int]:
+    """Resolve named point-output files using the same model grid cells as assimilation."""
+    from openamundsen_da.methods.pf.assimilate_station import station_terrain_units
+    from openamundsen_da.terrain_units import read_terrain_unit_grid
+
+    return station_terrain_units(
+        infer_setup_dir_from_project(project_dir), project_dir, read_terrain_unit_grid(project_dir),
+    )
+
+
 def load_weighted_member_envelope(
     project_dir: Path,
     filename: str,
@@ -218,13 +230,20 @@ def load_weighted_member_envelope(
         raise ValueError("Envelope quantiles must satisfy 0 <= q_low <= q_high <= 1")
     if not (Path(project_dir) / "steps").is_dir():
         return None
+    local = uses_terrain_weights(project_dir)
+    unit = None
+    if local:
+        station_id = Path(filename).stem.removeprefix("point_").lower()
+        unit = terrain_point_units(project_dir).get(station_id)
+        if unit is None:
+            raise ValueError(f"No active terrain unit for point summary {filename}")
+    weighting = "terrain_unit_prior" if local else "pf_prior_ledger"
     segments: list[pd.DataFrame] = []
     for step in list_step_dirs(project_dir):
         members = list_member_dirs(step / "ensembles", "prior")
         if not members:
             continue
         member_ids = [member.name for member in members]
-        ledger = load_prior_weights(step, member_ids).set_index("member_id")
         series_by_member: dict[str, pd.Series] = {}
         for member in members:
             series = _load_fraction_value_series(
@@ -256,6 +275,11 @@ def load_weighted_member_envelope(
             series_by_member[member.name] = series
         if not series_by_member:
             continue
+        if local:
+            table = unit_weight_table(step, member_ids, posterior=False)
+            member_weights = pd.Series(1.0 / len(member_ids), index=member_ids) if table is None else table.loc[unit]
+        else:
+            member_weights = load_prior_weights(step, member_ids).set_index("member_id")["weight"]
         aligned = pd.concat(series_by_member, axis=1, join="outer").sort_index()
         rows: list[dict[str, object]] = []
         for timestamp, row in aligned.iterrows():
@@ -274,14 +298,14 @@ def load_weighted_member_envelope(
                             "value_q_high": np.nan,
                             "n": 0,
                             "ess": np.nan,
-                            "weighting": "pf_prior_ledger",
+                            "weighting": weighting,
                             "bounds_semantics": "materialized_member_range",
                         }
                     )
                 continue
             ids = values.index[valid].astype(str).tolist()
             arr = values.loc[valid].to_numpy(dtype=float)
-            weights = normalize_weights(ledger.loc[ids, "weight"].to_numpy(dtype=float))
+            weights = normalize_weights(member_weights.loc[ids].to_numpy(dtype=float))
             rows.append(
                 {
                     "date": pd.Timestamp(timestamp),
@@ -293,7 +317,7 @@ def load_weighted_member_envelope(
                     "value_q_high": weighted_quantile(arr, q_high, weights=weights),
                     "n": int(arr.size),
                     "ess": effective_sample_size(weights),
-                    "weighting": "pf_prior_ledger",
+                    "weighting": weighting,
                     "bounds_semantics": "materialized_member_range",
                 }
             )

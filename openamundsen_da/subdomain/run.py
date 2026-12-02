@@ -44,6 +44,7 @@ from openamundsen_da.subdomain.leaf_finalization import (
 )
 from openamundsen_da.subdomain.manifest import SubdomainManifest
 from openamundsen_da.subdomain.status import save_stage, terminal_status
+from openamundsen_da.terrain_units import terrain_unit_paths
 from openamundsen_da.planner.validation import project_event_rows
 from openamundsen_da.util.da_events import load_assimilation_events
 from openamundsen_da.util.da_output import (
@@ -735,6 +736,11 @@ def _leaf_scientific_input_paths(
             getattr(subdomain, "roi_vector_path", subdomain.setup_dir / "env")
         )
     project_cfg = _read_yaml_file(subdomain.project_yaml) or {}
+    if "terrain_units" in (project_cfg.get("data_assimilation") or {}):
+        for path in terrain_unit_paths(subdomain.project_dir):
+            if not path.is_file():
+                raise FileNotFoundError(f"Prepared subdomain terrain mapping missing: {path}")
+            paths.append(path)
     obs_cfg = project_cfg.get("obs")
     if isinstance(obs_cfg, dict):
         used_sections: list[str] = []

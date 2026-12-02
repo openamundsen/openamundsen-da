@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Add an opt-in semi-distributed particle filter for satellite snow cover and
+  wet snow fractions, station snow depth and station SWE. Each terrain unit
+  carries its own weights, ancestry and forcing corrections between updates.
+  Both filter modes use observed pixel overlap areas for satellite fractions.
+- Add optional terrain-unit mapping during project preparation. Each domain
+  or DA subdomain gets a model-grid GeoTIFF, a lookup of occupied elevation,
+  aspect and slope classes and a map that can also appear in custom layouts.
 - Add opt-in project-map markers that distinguish forcing, snow-observation,
   co-located and holdout stations, with holdouts using a smaller black `x`
   rendered above other station markers, plus optional subdomain ID labels.

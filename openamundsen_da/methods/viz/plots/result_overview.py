@@ -42,6 +42,7 @@ from openamundsen_da.methods.viz.common import (
     set_matplotlib_text_black,
     temporary_module_attributes,
 )
+from openamundsen_da.methods.viz.plots.terrain_diagnostics import no_accepted_benchmark_observations
 from openamundsen_da.methods.viz.plots.theme import (
     BAND_ALPHA,
     COLOR_DA_OBS,
@@ -71,6 +72,7 @@ from openamundsen_da.methods.viz.fraction_series import (
     load_member_series,
     load_open_loop_fraction_series,
     load_weighted_member_envelope,
+    terrain_point_units,
 )
 from openamundsen_da.methods.viz.plots.assimilation.ess_timeline import (
     ess_axis_ticks,
@@ -79,6 +81,7 @@ from openamundsen_da.methods.viz.plots.assimilation.ess_timeline import (
     load_setup_ess_threshold,
 )
 from openamundsen_da.methods.viz.wet_snow_fields import wsl_prior_summary_from_weights_df
+from openamundsen_da.util.terrain_weights import uses_terrain_weights
 from openamundsen_da.observer.summary_io import load_scf_summary as _load_scf_obs
 from openamundsen_da.observer.summary_paths import resolve_fraction_summary_path
 from openamundsen_da.util.da_events import AssimilationEvent, load_assimilation_events
@@ -441,8 +444,24 @@ def _configured_overview_needs_score_points(specs: list[PanelSpec] | None) -> bo
     return any(_is_score_panel(spec.panel) for spec in (specs or []))
 
 
+def _write_empty_score_overview(output: Path, backend: str) -> None:
+    """Replace the configured score-only overview with the current benchmark outcome."""
+    import matplotlib
+
+    matplotlib.use(backend or "Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(FIGWIDTH_OVERVIEW_PAPER, 1.4))
+    ax.axis("off")
+    ax.text(.5, .5, "No observations were accepted for benchmarking.", ha="center", va="center")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    save_figure_png(fig, output, bbox_inches="tight")
+    plt.close(fig)
+
+
 def _load_score_points_for_configured_overview(project_dir: Path) -> pd.DataFrame:
-    score_path = project_dir / "results" / "benchmark" / "scores" / "event_scores.csv"
+    config = load_benchmark_config(project_dir)
+    score_path = config.output_dir / "scores" / "event_scores.csv"
     if not score_path.is_file():
         raise FileNotFoundError(
             f"Missing benchmark event scores for configured score panel(s): {score_path}. "
@@ -456,7 +475,7 @@ def _load_score_points_for_configured_overview(project_dir: Path) -> pd.DataFram
     score_points = build_event_skill_plot_data(event_scores, project_dir=project_dir)
     exclude_variables = {
         str(value).strip().lower()
-        for value in load_benchmark_config(project_dir).performance_scores_exclude_variables
+        for value in config.performance_scores_exclude_variables
         if str(value).strip()
     }
     if exclude_variables:
@@ -532,9 +551,16 @@ def _weighted_envelope_or_none(
     value_col: str,
     **kwargs,
 ) -> pd.DataFrame | None:
+    local = uses_terrain_weights(project_dir)
+    if local and filename in {
+        "point_swe_roi.csv", "point_snow_depth_roi.csv", "point_wet_snow_line_roi.csv",
+    }:
+        return None
     try:
         return load_weighted_member_envelope(project_dir, filename, value_col, **kwargs)
     except FileNotFoundError:
+        if local:
+            raise
         logger.warning(
             "No PF prior ledger available for {}; using the legacy materialized-member summary",
             filename,
@@ -655,7 +681,10 @@ def _ess_panel_title(spec: PanelSpec, ess_data: EssPanelData | None) -> str:
     if spec.title:
         return spec.title
     ensemble_size = ess_data.ensemble_size if ess_data is not None else None
-    return ess_title(ensemble_size=ensemble_size)
+    title = ess_title(ensemble_size=ensemble_size)
+    if ess_data is not None and ess_data.series is not None and "unit_id" in ess_data.series:
+        title += " by terrain unit"
+    return title
 
 
 def _is_score_panel(panel: str) -> bool:
@@ -2606,13 +2635,25 @@ def cli_main(argv: list[str] | None = None, *, configure_logger: bool = True) ->
         if args.custom_config
         else _project_panel_config_path(project_dir)
     )
-    configured_specs: list[PanelSpec] | None = None
+    terrain = uses_terrain_weights(project_dir)
+    configured_specs: list[PanelSpec] | None = [PanelSpec(panel="ess")] if terrain else None
     configured_station_panels: dict[tuple[str, str], StationPanelData] = {}
     configured_score_points: pd.DataFrame | None = None
     if panel_config_path is not None:
         try:
             configured_specs = _parse_panel_specs(panel_config_path)
-            _validate_station_ids(configured_specs, stations_df)
+            if terrain:
+                unsupported = {"fSC", "WSF", "WSLA", "roi-swe", "roi-sd"}
+                excluded = [spec.panel for spec in configured_specs if spec.panel in unsupported]
+                if excluded:
+                    logger.info("Skipping ROI scalar panels with terrain-specific weights: {}", excluded)
+                configured_specs = [spec for spec in configured_specs if spec.panel not in unsupported]
+                if not configured_specs:
+                    return 0
+            station_metadata = stations_df
+            if terrain and any(spec.station_id for spec in configured_specs):
+                station_metadata = pd.DataFrame({"id": list(terrain_point_units(project_dir))})
+            _validate_station_ids(configured_specs, station_metadata)
             requested_station_keys = {
                 (spec.station_id.lower(), _STATION_PANEL_META[spec.panel]["value_col"])
                 for spec in configured_specs
@@ -2623,7 +2664,14 @@ def cli_main(argv: list[str] | None = None, *, configure_logger: bool = True) ->
                 for key in sorted(requested_station_keys)
             }
             if _configured_overview_needs_score_points(configured_specs):
-                configured_score_points = _load_score_points_for_configured_overview(project_dir)
+                if no_accepted_benchmark_observations(project_dir):
+                    logger.info("Omitting score panels because the benchmark recorded no accepted observations")
+                    configured_specs = [spec for spec in configured_specs if not _is_score_panel(spec.panel)]
+                    if not configured_specs:
+                        _write_empty_score_overview(default_result_overview_output(project_dir, args.output), args.backend)
+                        return 0
+                else:
+                    configured_score_points = _load_score_points_for_configured_overview(project_dir)
         except Exception as exc:  # noqa: BLE001
             logger.error("Failed to load result overview config {}: {}", panel_config_path, exc)
             return 1

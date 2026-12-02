@@ -13,6 +13,8 @@ from loguru import logger
 from openamundsen_da.io.paths import project_maps_output_dir
 from openamundsen_da.methods.viz.maps.annotations import panel_date
 from openamundsen_da.methods.viz.maps.config import (
+    LayoutSpec,
+    MapPanelSpec,
     MapRecipe,
     ProjectMapsConfig,
     default_project_maps_config_path,
@@ -27,7 +29,16 @@ from openamundsen_da.methods.viz.maps.generated import (
 )
 from openamundsen_da.methods.viz.maps.render import RenderRuntimeCache, render_map_recipe
 from openamundsen_da.methods.viz.maps.styles import nice_ceiling, require_variable_preset
+from openamundsen_da.terrain_units import terrain_unit_paths
 from openamundsen_da.util.loguru_utils import configure_cli_logger
+
+
+_TERRAIN_MAP = MapRecipe(
+    name="terrain_units",
+    title="Terrain units",
+    layout=LayoutSpec(nrows=1, ncols=1),
+    panels=(MapPanelSpec(kind="terrain_units", row=0, col=0, show_scalebar=True),),
+)
 
 
 @dataclass(frozen=True)
@@ -48,7 +59,7 @@ class ProjectMapRenderError(RuntimeError):
 
 def project_maps_enabled(project_dir: Path, config_path: Path | None = None) -> bool:
     target = Path(config_path) if config_path is not None else default_project_maps_config_path(Path(project_dir))
-    return target.is_file() or generated_da_maps_available(Path(project_dir))
+    return target.is_file() or terrain_unit_paths(project_dir)[0].is_file() or generated_da_maps_available(Path(project_dir))
 
 
 def _filtered_names(config: ProjectMapsConfig, *, names: set[str] | None) -> ProjectMapsConfig:
@@ -64,6 +75,16 @@ def _recipe_output_path(project_dir: Path, recipe: MapRecipe) -> Path:
     if recipe.output_subdir:
         output_dir = output_dir / recipe.output_subdir
     return output_dir / f"{recipe.output_stem}.png"
+
+
+def render_prepared_terrain_map(project_dir: Path) -> Path:
+    """Write the standalone static map immediately after preparing the terrain units."""
+    return render_map_recipe(
+        project_dir=project_dir,
+        context=load_static_context(project_dir, refresh=True),
+        recipe=_TERRAIN_MAP,
+        output_path=_recipe_output_path(project_dir, _TERRAIN_MAP),
+    )
 
 
 def _paper_recipe(recipe: MapRecipe) -> MapRecipe:
@@ -130,6 +151,8 @@ def _load_custom_project_maps_config(config_path: Path, *, allow_missing: bool) 
 
 def _effective_project_maps_config(project_dir: Path, config_path: Path) -> ProjectMapsConfig:
     generated = generated_da_map_recipes(project_dir)
+    if terrain_unit_paths(project_dir)[0].is_file():
+        generated = (*generated, _TERRAIN_MAP)
     custom = _load_custom_project_maps_config(config_path, allow_missing=True)
     names = [recipe.name for recipe in generated] + [recipe.name for recipe in custom.maps]
     if len(names) != len(set(names)):
@@ -206,7 +229,7 @@ def _render_recipe_worker(project_dir: Path, recipe: MapRecipe, shared_model_vma
 
 
 def _output_class(recipe: MapRecipe) -> str:
-    return "generated" if recipe.output_subdir == GENERATED_DA_MAPS_SUBDIR else "custom"
+    return "generated" if recipe.output_subdir == GENERATED_DA_MAPS_SUBDIR or recipe == _TERRAIN_MAP else "custom"
 
 
 def _shared_range_recipes_for_selection(

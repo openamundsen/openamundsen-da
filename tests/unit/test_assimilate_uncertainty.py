@@ -16,7 +16,6 @@ from rasterio.transform import from_origin
 from ruamel.yaml import YAML
 
 from openamundsen_da.methods.pf.assimilate_fraction import (
-    FractionModelEvaluation,
     LikelihoodParams,
     ScfUncertaintyAssimilationConfig,
     WetSnowUncertaintyAssimilationConfig,
@@ -29,6 +28,7 @@ from openamundsen_da.methods.pf.assimilate_fraction import (
     assimilate_scf_for_date,
     assimilate_wet_snow_for_date,
 )
+from openamundsen_da.methods.pf.pixel_overlap import FractionFootprint
 from openamundsen_da.methods.pf.fraction_support import (
     ObservationSupportMask,
     _source_dataset_ref,
@@ -426,14 +426,12 @@ class AssimilateUncertaintyTests(unittest.TestCase):
                 ]
             ).to_csv(obs_csv, index=False)
 
-            def _model_eval(_results_dir, _aoi_path, _dt, _support_info):
-                return FractionModelEvaluation(
-                    value_model=0.4,
-                    value_model_full_roi=0.8,
-                    value_model_obs_support=0.4,
-                    full_roi_n_valid=100,
-                    obs_support_n_valid=20,
-                )
+            def _model_eval(_results_dir, _aoi_path, _dt, _spec):
+                return np.array([[0.4, 0.8], [1., 1.]])
+
+            area = np.array([[1., 0.], [0., 0.]])
+            no_cloud = np.zeros_like(area)
+            footprint = FractionFootprint(1., area, area * 0.6, no_cloud, area, no_cloud, no_cloud, no_cloud)
 
             with (
                 patch(
@@ -447,11 +445,11 @@ class AssimilateUncertaintyTests(unittest.TestCase):
                 patch(
                     "openamundsen_da.methods.pf.assimilate_fraction.load_observation_support_mask",
                     return_value=ObservationSupportMask(
-                        mask=np.ones((2, 2), dtype=bool),
+                        mask=area > 0,
                         eligible_mask=np.ones((2, 2), dtype=bool),
                         n_valid=1,
                         n_eligible=4,
-                        coverage_ratio=0.25,
+                        coverage_ratio=0.25, footprint=footprint,
                     ),
                 ),
             ):
@@ -476,7 +474,7 @@ class AssimilateUncertaintyTests(unittest.TestCase):
             self.assertAlmostEqual(float(df["min_support_coverage_ratio"].iloc[0]), 0.5, places=6)
             self.assertEqual(float(df["value_model_full_roi"].iloc[0]), 0.8)
             self.assertEqual(float(df["value_model_obs_support"].iloc[0]), 0.4)
-            self.assertEqual(int(df["obs_support_n_valid"].iloc[0]), 20)
+            self.assertEqual(int(df["obs_support_n_valid"].iloc[0]), 1)
 
     def test_load_observation_support_mask_falls_back_to_subdomain_manifest_raw_snowcover_dir(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -12,7 +12,8 @@ Design
 - Params: read from project YAML under data_assimilation.prior_forcing
 - Perturbations: additive temperature and humidity-state offsets plus
   multiplicative precipitation and shortwave factors, constant per member
-  across stations and time
+  across stations and time. Semi-distributed projects store the same initial
+  draw for all terrain units and apply it to the interpolated model fields.
 - Schema: first column must be datetime (name is flexible); 'temp', 'precip',
   'rel_hum', and 'sw_in' are optional per station file
 - Precip negatives: if 'precip' exists and contains negatives, abort
@@ -52,6 +53,8 @@ from openamundsen_da.core.constants import (
     END_DATE,
     LOGURU_FORMAT,
 )
+from openamundsen_da.terrain_units import read_terrain_unit_grid, terrain_unit_paths
+from openamundsen_da.core.terrain_forcing import FORCING_FILENAME, active_unit_ids, write_unit_forcing
 from openamundsen_da.util.stats import (
     sample_delta_rh,
     sample_delta_t,
@@ -98,6 +101,7 @@ class PriorParams:
     sigma_p: float
     sigma_rh: float
     sigma_sw: float
+    semi_distributed: bool = False
 
 
 PRIOR_FORCING_MANIFEST = "prior_forcing_manifest.json"
@@ -121,6 +125,7 @@ def _read_prior_params(project_dir: Path) -> PriorParams:
             sigma_p=float(da[DA_SIGMA_P]),
             sigma_rh=float(da[DA_SIGMA_RH]),
             sigma_sw=float(da[DA_SIGMA_SW]),
+            semi_distributed=(cfg[DA_BLOCK].get("spatial_mode") == "semi_distributed"),
         )
     except KeyError as e:
         missing = str(e).strip("'")
@@ -226,18 +231,20 @@ def _build_member(
     f_sw: float,
     random_seed: int,
     input_meteo_dir: Path,
+    units: list[int] | None = None,
 ) -> None:
-    """Worker: write perturbed meteo for one member."""
+    """Prepare station inputs and record the forcing corrections for one member."""
     meteo_dir, _ = _make_member_dirs(member_root)
+    corrections = (delta_t, f_p, delta_rh, f_sw)
+    if units is not None:
+        write_unit_forcing(member_root, {unit: corrections for unit in units})
+        station_t, station_p, station_td, station_sw = (0.0, 1.0, 0.0, 1.0)
+    else:
+        (member_root / FORCING_FILENAME).unlink(missing_ok=True)
+        station_t, station_p, station_td, station_sw = corrections
     filter_and_write_meteo(
-        src_dir=input_meteo_dir,
-        dst_dir=meteo_dir,
-        start=start,
-        end=end,
-        delta_t=delta_t,
-        f_p=f_p,
-        delta_rh=delta_rh,
-        f_sw=f_sw,
+        src_dir=input_meteo_dir, dst_dir=meteo_dir, start=start, end=end,
+        delta_t=station_t, f_p=station_p, delta_rh=station_td, f_sw=station_sw,
     )
     _write_info(
         member_root,
@@ -265,6 +272,8 @@ def _prior_forcing_input_inventory(
     step_dir: Path,
 ) -> list[dict[str, object]]:
     files = recursive_files(input_meteo_dir)
+    if _read_prior_params(project_dir).semi_distributed:
+        files.append(terrain_unit_paths(project_dir)[0])
     files.extend(project_dir.glob("*.yml"))
     files.extend(project_dir.glob("*.yaml"))
     files.extend(step_dir.glob("*.yml"))
@@ -277,6 +286,8 @@ def _prior_forcing_output_inventory(*, setup_dir: Path, step_dir: Path) -> list[
     root = prior_root_dir(step_dir)
     for member in sorted(root.glob("member_*")):
         files.extend(recursive_files(meteo_dir_for_member(member)))
+        if (member / FORCING_FILENAME).is_file():
+            files.append(member / FORCING_FILENAME)
         info = member / "INFO.txt"
         if info.is_file():
             files.append(info)
@@ -488,6 +499,7 @@ def build_prior_ensemble(
             source="prior_forcing_reconciliation",
         ), source="prior_forcing_reused").as_dict()
 
+    units = active_unit_ids(read_terrain_unit_grid(project_dir)) if params.semi_distributed else None
     workers = pick_max_workers(max_workers, fallback=params.ensemble_size, limit=len(tasks))
     logger.info("Building {} member(s) with max_workers={}", len(tasks), workers)
 
@@ -504,6 +516,7 @@ def build_prior_ensemble(
                 f_sw=f_sw,
                 random_seed=params.random_seed,
                 input_meteo_dir=src_dir,
+                units=units,
             )
     else:
         with cf.ProcessPoolExecutor(max_workers=workers) as ex:
@@ -520,6 +533,7 @@ def build_prior_ensemble(
                     f_sw,
                     params.random_seed,
                     src_dir,
+                    units,
                 ): f"member_{i:03d}"
                 for i, member_root, delta_t, f_p, delta_rh, f_sw, src_dir in tasks
             }

@@ -3,7 +3,10 @@
 Create a rejuvenated prior ensemble for the next step from a posterior ensemble
 without duplicating large state files.
 
-Behavior
+Semi-distributed projects inherit forcing corrections per terrain unit and
+prepare the full-grid restart from the selected local parents.
+
+Domain-wide behavior
 - Reads rejuvenation params from project YAML (data_assimilation.rejuvenation):
   - sigma_t: additive temperature noise
   - sigma_p: multiplicative precipitation noise (lognormal with configured mu_p)
@@ -52,6 +55,8 @@ from openamundsen_da.core.constants import (
     MEMBER_SOURCE_POINTER,
 )
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.terrain_forcing import FORCING_FILENAME
+from openamundsen_da.methods.pf.terrain_transition import inherit_terrain_particles, transition_inputs
 from openamundsen_da.io.paths import (
     list_member_dirs,
     meteo_dir_for_member,
@@ -236,6 +241,7 @@ def _rejuvenate_member_task(
     # Keep the lightweight member identity durable while routing forcing and
     # restart artifacts into the disposable compact generation.
     tgt_member.mkdir(parents=True, exist_ok=True)
+    (tgt_member / FORCING_FILENAME).unlink(missing_ok=True)
     tgt_meteo = meteo_dir_for_member(tgt_member)
     tgt_meteo.mkdir(parents=True, exist_ok=True)
 
@@ -301,7 +307,7 @@ def rejuvenate(
     max_workers: int | None = None,
 ) -> dict:
     project_dir = infer_project_dir(next_step_dir)
-    params = _read_rejuvenation_params(project_dir)
+    da = (_read_yaml_file(find_project_yaml(project_dir)) or {}).get(DA_BLOCK, {})
     start, end = _read_next_step_dates(next_step_dir)
     before_accounting = accounting_summary_from_inventory(
         completed_step=Path(next_step_dir).name,
@@ -312,6 +318,34 @@ def rejuvenate(
         ),
         source="rejuvenation_before",
     )
+    if da.get("spatial_mode") == "semi_distributed":
+        if (source_ensemble, target_ensemble) != ("posterior", "prior"):
+            raise ValueError("Terrain propagation requires posterior analysis and a target prior")
+        meteo = Path(source_meteo_dir) if source_meteo_dir is not None else Path(setup_dir) / "meteo"
+        meteo_files = recursive_files(meteo)
+        if not meteo_files or not (meteo / "stations.csv").is_file():
+            raise ValueError(f"Missing terrain forcing station inputs: {meteo}")
+        count = inherit_terrain_particles(prev_step_dir, next_step_dir, meteo, da, start, end)
+        inputs = transition_inputs(setup_dir, prev_step_dir, next_step_dir, da)
+        outputs = _rejuvenation_output_inventory(
+            setup_dir=setup_dir, next_step_dir=next_step_dir, target_ensemble=target_ensemble,
+        )
+        accounting = accounting_summary_delta(before=before_accounting, after=accounting_summary_from_inventory(
+            completed_step=next_step_dir.name, inventory=outputs, source="terrain_propagation_after",
+        ), source="terrain_propagation").as_dict()
+        write_manifest_atomic(next_step_dir / "assim" / "rejuvenate_manifest.json", {
+            "propagation_method": "terrain_inheritance", "rejuvenation_schema_version": 1,
+            "status": "complete", "source_step": prev_step_dir.name, "target_step": next_step_dir.name,
+            "window_start": start.isoformat(), "window_end": end.isoformat(),
+            "meteo_source": None if source_meteo_dir is None else str(meteo.resolve()),
+            "meteo_sha256": inventory_digest(file_inventory(root=meteo, files=meteo_files)),
+            "input_inventory": inputs, "input_inventory_sha256": inventory_digest(inputs),
+            "output_inventory": outputs, "output_inventory_sha256": inventory_digest(outputs),
+            "copied_state_pointers": count, "storage_accounting": accounting,
+        })
+        return {"members": count, "copied_state_pointers": count, "storage_accounting": accounting}
+
+    params = _read_rejuvenation_params(project_dir)
     src_members = list_member_dirs(Path(prev_step_dir) / "ensembles", source_ensemble)
     if not src_members:
         raise RuntimeError(f"No members under {prev_step_dir}/ensembles/{source_ensemble}")
@@ -491,6 +525,8 @@ def _rejuvenation_output_inventory(
     target_root = next_step_dir / "ensembles" / target_ensemble
     for member in list_member_dirs(next_step_dir / "ensembles", target_ensemble):
         files.extend(recursive_files(meteo_dir_for_member(member)))
+        if (member / FORCING_FILENAME).is_file():
+            files.append(member / FORCING_FILENAME)
         pointer = state_pointer_path(member)
         if pointer.is_file():
             files.append(pointer)
@@ -566,43 +602,56 @@ def validate_rejuvenation_manifest(
     source_ensemble: str = "posterior",
     target_ensemble: str = "prior",
 ) -> dict:
-    """Validate resume provenance and generated process-noise forcing."""
+    """Validate the recorded transition and the generated next-window forcing."""
     manifest_path = Path(next_step_dir) / "assim" / "rejuvenate_manifest.json"
     manifest = load_manifest(manifest_path)
     if manifest is None:
         raise FileNotFoundError(f"Missing rejuvenation manifest: {manifest_path}")
-    if manifest.get("rejuvenation_schema_version") != 4 or manifest.get("status") != "complete":
-        raise ValueError(f"Unsupported or incomplete rejuvenation manifest: {manifest_path}")
-    params = _read_rejuvenation_params(infer_project_dir(next_step_dir))
-    start, end = _read_next_step_dates(next_step_dir)
-    expected = {
-        "source_step": str(prev_step_dir),
-        "target_step": str(next_step_dir),
-        "source_ensemble": source_ensemble,
-        "target_ensemble": target_ensemble,
-        "sigma_t": params.sigma_t,
-        "mu_p": params.mu_p,
-        "sigma_p": params.sigma_p,
-        "sigma_rh": params.sigma_rh,
-        "sigma_sw": params.sigma_sw,
-        "seed": int(params.seed),
-        "rng_scheme": RNG_SCHEME,
-        "event_key": Path(next_step_dir).name,
-        "event_seed": keyed_seed(params.seed, "rejuvenation", Path(next_step_dir).name),
-        "window_start": start.isoformat(),
-        "window_end": end.isoformat(),
-    }
+    project_dir = infer_project_dir(next_step_dir)
+    da = (_read_yaml_file(find_project_yaml(project_dir)) or {}).get(DA_BLOCK, {})
+    if da.get("spatial_mode") == "semi_distributed":
+        start, end = _read_next_step_dates(next_step_dir)
+        meteo = Path(manifest["meteo_source"]) if manifest.get("meteo_source") else Path(setup_dir) / "meteo"
+        expected = {
+            "propagation_method": "terrain_inheritance", "rejuvenation_schema_version": 1,
+            "status": "complete", "source_step": prev_step_dir.name, "target_step": next_step_dir.name,
+            "window_start": start.isoformat(), "window_end": end.isoformat(),
+            "meteo_sha256": inventory_digest(file_inventory(root=meteo, files=recursive_files(meteo))),
+        }
+        inputs = transition_inputs(setup_dir, prev_step_dir, next_step_dir, da)
+    else:
+        if manifest.get("rejuvenation_schema_version") != 4 or manifest.get("status") != "complete":
+            raise ValueError(f"Unsupported or incomplete rejuvenation manifest: {manifest_path}")
+        params = _read_rejuvenation_params(infer_project_dir(next_step_dir))
+        start, end = _read_next_step_dates(next_step_dir)
+        expected = {
+            "source_step": str(prev_step_dir),
+            "target_step": str(next_step_dir),
+            "source_ensemble": source_ensemble,
+            "target_ensemble": target_ensemble,
+            "sigma_t": params.sigma_t,
+            "mu_p": params.mu_p,
+            "sigma_p": params.sigma_p,
+            "sigma_rh": params.sigma_rh,
+            "sigma_sw": params.sigma_sw,
+            "seed": int(params.seed),
+            "rng_scheme": RNG_SCHEME,
+            "event_key": Path(next_step_dir).name,
+            "event_seed": keyed_seed(params.seed, "rejuvenation", Path(next_step_dir).name),
+            "window_start": start.isoformat(),
+            "window_end": end.isoformat(),
+        }
+        inputs = _rejuvenation_input_inventory(
+            setup_dir=Path(setup_dir),
+            prev_step_dir=Path(prev_step_dir),
+            next_step_dir=Path(next_step_dir),
+            source_ensemble=source_ensemble,
+        )
     mismatches = {
         key: (manifest.get(key), value)
         for key, value in expected.items()
         if manifest.get(key) != value
     }
-    inputs = _rejuvenation_input_inventory(
-        setup_dir=Path(setup_dir),
-        prev_step_dir=Path(prev_step_dir),
-        next_step_dir=Path(next_step_dir),
-        source_ensemble=source_ensemble,
-    )
     outputs = _rejuvenation_output_inventory(
         setup_dir=Path(setup_dir),
         next_step_dir=Path(next_step_dir),
@@ -612,6 +661,15 @@ def validate_rejuvenation_manifest(
         setup_dir=Path(setup_dir),
         project_dir=infer_project_dir(next_step_dir),
     )
+    if da.get("spatial_mode") == "semi_distributed":
+        from openamundsen_da.util.runtime_generation import load_runtime_generation, runtime_generation_root
+        generation = load_runtime_generation(project_dir) or {}
+        runtime_root = runtime_generation_root(project_dir)
+        if runtime_root is not None:
+            allowed_missing.update(
+                (runtime_root / row["path"]).relative_to(Path(setup_dir).resolve()).as_posix()
+                for row in generation.get("rolling_removed_paths", [])
+            )
     if not _inventory_matches(
         recorded=manifest.get("input_inventory"),
         recorded_digest=manifest.get("input_inventory_sha256"),

@@ -23,6 +23,11 @@ from openamundsen_da.util.ts import collapse_duplicates
 
 
 _TIME_COLUMNS = ("date", "time", "datetime")
+_GATE_VARIABLE = "wet_snow_line_gate_reason"
+# The WSLA producer emits an empty field for a valid crossing.
+_GATE_REASONS = ("", "no_valid_pixels", "no_wet_pixels", "no_crossing_fraction")
+_GATE_MEANINGS = "accepted no_valid_pixels no_wet_pixels no_crossing_fraction"
+_GATE_FLAGS = np.arange(len(_GATE_REASONS), dtype=np.int8)
 _ISO_TIMESTAMP = re.compile(
     r"^\d{4}-\d{2}-\d{2}"
     r"(?:(?:T| )\d{2}:\d{2}:\d{2}"
@@ -66,6 +71,11 @@ def _read_point_csv_with_timezone(
             for value in parsed_times
         ]
     times = pd.DatetimeIndex(parsed_times, name=time_col)
+    if _GATE_VARIABLE in frame:
+        flags = frame[_GATE_VARIABLE].fillna("").map(dict(zip(_GATE_REASONS, _GATE_FLAGS, strict=True)))
+        if flags.isna().any():
+            raise ValueError(f"Unrecognized WSLA gate reason in {path}")
+        frame[_GATE_VARIABLE] = flags
     try:
         numeric = frame.apply(pd.to_numeric, errors="raise")
     except (TypeError, ValueError) as exc:
@@ -193,7 +203,11 @@ def _collapsed_point_frame(
         frames.append(frame)
     if not frames:
         return pd.DataFrame()
-    return collapse_duplicates(pd.concat(frames, axis=0))
+    combined = pd.concat(frames, axis=0)
+    if _GATE_VARIABLE in combined and not combined.index.is_unique:
+        if combined[_GATE_VARIABLE].groupby(level=0).nunique().gt(1).any():
+            raise ValueError(f"Conflicting WSLA gate reasons at overlapping times: {member}/{point_name}")
+    return collapse_duplicates(combined)
 
 
 def validate_project_ensemble_points(
@@ -240,6 +254,11 @@ def validate_project_ensemble_points(
                     variable = dataset.variables[name]
                     if tuple(variable.dimensions) != ("time", "member", "point"):
                         raise ValueError(f"Invalid compact point variable dimensions for {name} in {path}")
+                    if name == _GATE_VARIABLE and (
+                        getattr(variable, "flag_meanings", None) != _GATE_MEANINGS
+                        or not np.array_equal(getattr(variable, "flag_values", None), _GATE_FLAGS)
+                    ):
+                        raise ValueError(f"Invalid WSLA gate reason flag metadata in {path}")
                     expected_unit = _KNOWN_UNITS.get(name)
                     if expected_unit is not None and getattr(variable, "units", None) != expected_unit:
                         raise ValueError(f"Invalid compact point units for {name} in {path}")
@@ -249,7 +268,7 @@ def validate_project_ensemble_points(
                         else np.full(len(retained_times), np.nan)
                     )
                     retained = variable[:, member_idx, point_idx]
-                    retained_values = np.ma.filled(retained, np.nan).astype(float)
+                    retained_values = np.ma.filled(retained.astype(float), np.nan)
                     if not np.allclose(
                         retained_values,
                         expected_values,
@@ -322,14 +341,17 @@ def write_project_ensemble_points(
             for name in variable_names:
                 var = dataset.createVariable(
                     name,
-                    "f8",
+                    "i1" if name == _GATE_VARIABLE else "f8",
                     ("time", "member", "point"),
                     zlib=True,
                     complevel=4,
                     shuffle=True,
                     chunksizes=chunks,
-                    fill_value=np.nan,
+                    fill_value=-127 if name == _GATE_VARIABLE else np.nan,
                 )
+                if name == _GATE_VARIABLE:
+                    var.flag_values = _GATE_FLAGS
+                    var.flag_meanings = _GATE_MEANINGS
                 if name in _KNOWN_UNITS:
                     var.units = _KNOWN_UNITS[name]
                 var.long_name = name.replace("_", " ")
@@ -388,11 +410,11 @@ def load_compact_point_series(
                 only_use_cftime_datetimes=False,
             )
         )
-        values = np.asarray(
-            dataset.variables[variable][:, members.index(member), points.index(point)],
-            dtype=float,
-        )
+        raw = dataset.variables[variable][:, members.index(member), points.index(point)]
+        values = np.ma.filled(raw.astype(float), np.nan)
     series = pd.Series(values, index=dates, name=variable).dropna()
+    if variable == _GATE_VARIABLE:
+        series = series.map(dict(enumerate(_GATE_REASONS)))
     return None if series.empty else series
 
 

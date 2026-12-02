@@ -32,16 +32,16 @@ def dew_point_to_relative_humidity(temp_k, dew_point_c):
 def perturb_relative_humidity_via_dew_point(
     temp_k,
     rel_hum,
-    delta_tdew: float,
+    delta_tdew: float | np.ndarray,
     *,
-    delta_t: float = 0.0,
+    delta_t: float | np.ndarray = 0.0,
 ):
     """Perturb RH by applying an additive offset in dew-point-temperature space."""
     temp_k_arr, rh_arr = _broadcast_float_arrays(temp_k, rel_hum)
     dew_point_c = relative_humidity_to_dew_point(temp_k_arr, rh_arr)
-    perturbed_temp_k = temp_k_arr + float(delta_t)
+    perturbed_temp_k = temp_k_arr + delta_t
     perturbed_temp_c = perturbed_temp_k - _KELVIN_OFFSET
-    perturbed_dew_point_c = np.minimum(dew_point_c + float(delta_tdew), perturbed_temp_c)
+    perturbed_dew_point_c = np.minimum(dew_point_c + delta_tdew, perturbed_temp_c)
     out = dew_point_to_relative_humidity(perturbed_temp_k, perturbed_dew_point_c)
     return np.where(np.isfinite(out), np.clip(out, 0.0, 100.0), np.nan)
 

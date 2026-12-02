@@ -1417,6 +1417,12 @@ def plot_setup_weights_overview(
     set_matplotlib_text_black(matplotlib)
 
     setup_dir = Path(setup_dir)
+    from openamundsen_da.util.terrain_weights import uses_terrain_weights
+    if uses_terrain_weights(setup_dir):
+        from openamundsen_da.methods.viz.plots.terrain_diagnostics import plot_terrain_weights
+
+        out = Path(output) if output is not None else _default_setup_weights_overview_output(setup_dir)
+        return plot_terrain_weights(setup_dir, out, backend=backend)
     csv_paths = _setup_weights_csvs(setup_dir)
     if not csv_paths:
         raise FileNotFoundError(f"No weights_*_*.csv found under steps in {setup_dir}")

@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 from openamundsen_da.util.stats import effective_sample_size
+from openamundsen_da.util.terrain_weights import uses_terrain_weights
 from openamundsen_da.io.paths import (
     find_project_yaml,
     list_step_dirs,
@@ -88,6 +89,16 @@ def _compute_series(files: list[tuple[datetime, Path]]) -> pd.DataFrame:
 
 def load_setup_ess_series(setup_dir: Path) -> pd.DataFrame:
     setup_dir = Path(setup_dir)
+    if uses_terrain_weights(setup_dir):
+        from openamundsen_da.methods.viz.plots.terrain_diagnostics import terrain_events
+
+        frames = []
+        for date, _, analysis in terrain_events(setup_dir):
+            units = analysis.groupby("unit_id").agg(ess=("posterior_ess", "first"), n=("member_id", "size"))
+            frames.append(units.assign(date=date, ess_norm=units.ess / units.n).reset_index())
+        if not frames:
+            raise FileNotFoundError(f"No terrain analyses in {setup_dir}")
+        return pd.concat(frames, ignore_index=True)
     files: list[tuple[datetime, Path]] = []
     for step in list_step_dirs(setup_dir):
         assim_dir = step / "assim"
@@ -285,7 +296,7 @@ def plot_setup_ess_timeline(
         df,
         normalized=normalized,
         threshold=threshold,
-        title=ess_title(ensemble_size=ensemble_size, normalized=normalized),
+        title=ess_title(ensemble_size=ensemble_size, normalized=normalized) + (" by terrain unit" if "unit_id" in df else ""),
         subtitle=None,
         ensemble_size=ensemble_size,
         x_bounds=x_bounds,

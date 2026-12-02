@@ -42,7 +42,7 @@ from openamundsen_da.util.observation_raster import (
     netcdf_band_index_for_token,
     open_netcdf_variable_raster,
 )
-from openamundsen_da.util.roi_grid import _find_grid_file, load_setup_roi_mask, resolve_setup_grid_spec
+from openamundsen_da.util.roi_grid import _find_grid_file, read_setup_roi, resolve_setup_grid_spec
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,7 @@ class StaticContext:
     roi_mask: np.ndarray
     roi_gdf: gpd.GeoDataFrame
     dem: np.ndarray
-    landcover: np.ndarray
+    landcover: np.ndarray | None
     svf: np.ndarray | None
     srf: np.ndarray | None
     stations: pd.DataFrame | None
@@ -105,9 +105,7 @@ def _metric_var(metric: str, variable: str) -> str:
 def _read_dataset_array(path: Path, *, shape: tuple[int, int], transform, crs: str | None) -> np.ndarray:
     with rasterio.open(path) as src:
         if (
-            src.crs is not None
-            and crs is not None
-            and str(src.crs).lower() == str(crs).lower()
+            (src.crs is None or src.crs == crs)
             and int(src.height) == int(shape[0])
             and int(src.width) == int(shape[1])
             and tuple(src.transform) == tuple(transform)
@@ -255,7 +253,7 @@ def _load_subdomain_dropped_events(project_dir: Path) -> pd.DataFrame | None:
 def _load_static_context_cached(project_dir_str: str) -> StaticContext:
     project_dir = Path(project_dir_str)
     setup_dir = infer_setup_dir_from_project(project_dir)
-    roi_mask, spec, _ = load_setup_roi_mask(setup_dir, ensure_grid=True)
+    roi_mask, spec = read_setup_roi(setup_dir)
     roi_vector_path = None
     from openamundsen_da.util.roi_grid import discover_setup_roi_vector
 
@@ -291,8 +289,12 @@ def _load_static_context_cached(project_dir_str: str) -> StaticContext:
     except Exception:
         hillshade_dem = None
         hillshade_transform = None
-    landcover_path = resolve_setup_landcover_grid(setup_dir)
-    landcover = _read_dataset_array(landcover_path, shape=roi_mask.shape, transform=spec.transform, crs=spec.crs)
+    try:
+        landcover_path = resolve_setup_landcover_grid(setup_dir)
+    except FileNotFoundError:
+        landcover = None
+    else:
+        landcover = _read_dataset_array(landcover_path, shape=roi_mask.shape, transform=spec.transform, crs=spec.crs)
     svf = _load_optional_setup_grid(
         setup_dir,
         prefix="svf",
@@ -330,7 +332,10 @@ def _load_static_context_cached(project_dir_str: str) -> StaticContext:
     )
 
 
-def load_static_context(project_dir: Path) -> StaticContext:
+def load_static_context(project_dir: Path, *, refresh: bool = False) -> StaticContext:
+    """Read the setup map layers, refreshing them after project preparation."""
+    if refresh:
+        _load_static_context_cached.cache_clear()
     return _load_static_context_cached(str(Path(project_dir).resolve()))
 
 

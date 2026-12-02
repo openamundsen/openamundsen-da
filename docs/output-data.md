@@ -55,9 +55,12 @@ results/forcing/ensemble_forcing.nc
 Their dimensions are `time`, `member`, `point` and `time`, `member`,
 `station`, respectively. They contain the open loop and every ensemble member,
 so standard Python and R NetCDF tooling can plot or analyze the retained time
-series after member CSV cleanup. Projects with satellite observation events
+series after member CSV cleanup. The point variable `wet_snow_line_gate_reason`
+uses the NetCDF flags 0 (accepted), 1 (no valid pixels), 2 (no wet pixels) and
+3 (no crossing of the configured wet-snow fraction). Projects with satellite observation events
 also retain `results/grids/da_map_support.nc`, which contains the event fields
-needed by the configured map renderer.
+needed by the configured map renderer. Its `wet_snow_open_loop` field uses
+class 110 for wet snow and 125 for dry or snow-free cells.
 
 Weighted propagation means, standard deviations and increments use the
 persistent PF prior ledger for each step. Configured ensemble minima and maxima
@@ -66,6 +69,43 @@ currently generated.
 Event-analysis fields use the normalized pre-resampling posterior weights.
 Unweighted member traces and extrema describe the materialized member
 collection and are not interchangeable with the weighted analysis.
+
+## Terrain units
+
+When terrain-unit mapping is configured, project preparation writes three
+files below the project directory. In subdomain mode each leaf has its own
+files and unit IDs.
+
+| File | Contents |
+| --- | --- |
+| `results/terrain_units/terrain_units.tif` | Georeferenced integer model grid. Each active cell has one positive unit ID. Zero is NoData outside the active area. |
+| `results/terrain_units/terrain_units.csv` | One row per occupied unit. Join to the raster with `unit_id`. The columns `elevation_min_m`, `elevation_max_m`, `slope_class`, `aspect_sector` and `cell_count` describe the class and its size in model cells. |
+| `results/maps/terrain_units.png` | Map of the occupied units. Its title counts distinct IDs, including IDs shared by disconnected patches. Each unit ID has a reproducible categorical color across all its patches. The default map uses fully opaque colors without hillshade. A compact note below the map gives the elevation-band width, aspect sectors and slope classes. The CSV lookup gives the class definitions. |
+
+The lookup stores slope classes as `lt10`, `10to30` and `ge30`, or `all`
+when slope subdivision is disabled. The aspect sector is a compass direction
+or `all` when directions are pooled. Elevation bounds are in meters and the
+upper bound is exclusive.
+
+Semi-distributed runs write `steps/<step>/assim/terrain_evidence.csv` and
+`terrain_analysis.csv` at each scheduled update. Join by `unit_id` and
+`member_id`. Evidence records the measurement, its simulated equivalent and
+the reason for accepting or skipping each unit. The analysis gives incoming
+and posterior weights, local ESS, the resampling decision, the selected
+`source_member_id` for each child and its next-window weight. Integrity hashes
+in `terrain_analysis_manifest.json` link successive updates.
+
+Each prior member's `terrain_forcing.json` records the corrections applied
+on the grid. Station forcing files in this mode contain the common inputs
+before interpolation. Grid means use each cell's terrain-unit weights.
+Station scores use the weights of the station's unit. Satellite assimilation-fit
+scores use the valid observation footprint of each accepted unit. Domain-wide
+continuous satellite scores require a separate evaluation of the spatial fields.
+
+To place the terrain map alongside other project maps, add a panel with
+`kind: terrain_units` at the desired row and column in `maps.yml`. The panel
+supports the usual scale bar and station-marker options.
+[Terrain unit configuration]({{ site.baseurl }}{% link guides/configuration.md %}#terrain-units)
 
 ## Particle-weight and stochastic provenance
 
@@ -201,6 +241,7 @@ and unrelated resident runs must be archived before relying on the envelope.
 
 Compact point and forcing stores collapse overlapping timestamps from adjacent
 steps by their numeric mean, matching the established raw-series readers.
+Overlapping categorical gate reasons must agree.
 Cleanup validates every retained value against that collapsed raw source before
 deletion. Subdomain cleanup retains each leaf's `da_output_grids.nc`, so leaf
 snow-depth and SWE maps remain rerenderable without raw member grids.

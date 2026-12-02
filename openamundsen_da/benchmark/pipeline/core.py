@@ -10,6 +10,7 @@ from loguru import logger
 
 from openamundsen_da.benchmark.aggregate import aggregate_scores, build_case_scores, enrich_case_scores, reliability_rows
 from openamundsen_da.benchmark.extract import (
+    analysis_event_contexts,
     benchmark_supported_variables,
     normalize_benchmark_variable,
     benchmark_variable_spec,
@@ -42,6 +43,9 @@ from openamundsen_da.methods.wet_snow.classify import (
 from openamundsen_da.util.da_events import load_assimilation_events
 from openamundsen_da.util.landcover_mask import resolve_landcover_mask
 from openamundsen_da.util.parallel import pick_max_workers
+from openamundsen_da.util.terrain_weights import uses_terrain_weights
+from openamundsen_da.methods.pf.terrain_analysis import load_terrain_analysis, terrain_analysis_paths
+from openamundsen_da.manifests import load_manifest
 from openamundsen_da.util.roi_grid import ensure_setup_roi_vector
 
 
@@ -241,6 +245,27 @@ def ensure_benchmark_prerequisites(
             )
 
 
+def _all_fraction_events_rejected(project_dir: Path, variables: list[str]) -> bool:
+    """Verify every scheduled event against its completed, hash-checked local analysis."""
+    if not uses_terrain_weights(project_dir) or not set(variables) <= {"scf", "wet_snow"}:
+        return False
+    events = load_assimilation_events(project_dir)
+    scheduled = {event.variable for event in events}
+    if not scheduled or set(variables) != scheduled:
+        return False
+    contexts = analysis_event_contexts(project_dir)
+    if len(contexts) != len(events):
+        return False
+    for context in contexts:
+        ledger = load_terrain_analysis(context.step_dir)
+        manifest = load_manifest(terrain_analysis_paths(context.step_dir)[2])
+        if manifest["event_key"] != f"{context.event_date}:{context.variable}":
+            raise ValueError(f"Terrain analysis event differs from benchmark schedule in {context.step_dir}")
+        if ledger.empty or not ledger["accepted"].eq(False).all():
+            return False
+    return True
+
+
 def run_project_benchmark(
     *,
     project_dir: Path,
@@ -289,7 +314,7 @@ def run_project_benchmark(
         variables=benchmark_variables,
     )
     raw_cases = [*continuous_cases, *analysis_cases]
-    if not raw_cases:
+    if not raw_cases and not _all_fraction_events_rejected(project_dir, benchmark_variables):
         raise ValueError("Benchmark stage found no usable observation/model cases in the project window")
 
     case_scores = build_case_scores(raw_cases)
@@ -338,7 +363,10 @@ def run_project_benchmark(
         update_summary=_tables["update_summary"],
     )
     outputs["summary"] = summary_path
-    if plots_enabled:
+    if not raw_cases:
+        # A previous run may have created this figure, including when a rerun disables plots.
+        (plots_dir / "performance_scores.png").unlink(missing_ok=True)
+    elif plots_enabled:
         outputs.update(
             write_plots(
                 plots_dir,
@@ -355,6 +383,7 @@ def run_project_benchmark(
         benchmark_variables=benchmark_variables,
         independent_variables=independent_variables,
         outputs=outputs,
+        status=None if raw_cases else "no_accepted_observations",
         case_scores=case_scores,
         event_scores=event_scores,
         project_scores=project_scores,

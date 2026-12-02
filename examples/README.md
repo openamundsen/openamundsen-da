@@ -83,6 +83,15 @@ Open a period's `reports/<schedule>.pdf` for a summary or
 ### `projects/`
 - Project runtime configuration/output roots.
 - `project_*/project_*.yml`: project-level data assimilation configuration and time span.
+- For a semi-distributed project, set `data_assimilation.spatial_mode: semi_distributed`,
+  enable terrain units and select supported observations on the project schedule.
+  The shipped Rofental example includes a domain-wide wet snow line update.
+- To map terrain units in a working copy of Rofental, uncomment the four
+  `terrain_units` lines under `data_assimilation` and run
+  `openamundsen-da prepare projects/project_2022_2023` from the setup directory.
+  Open `results/maps/terrain_units.png` in the project. The 200 m elevation
+  bands, four aspect sectors and three slope classes assign the 9,940 active
+  cells to 81 occupied units. [Terrain unit configuration](../docs/guides/configuration.md#terrain-units)
 - `project_*/maps.yml`: optional custom YAML map recipes for grid-composed project figures such as `setup_overview`. Generated DA-event maps are derived from the project assimilation-event config and written under `results/maps/da_events/`, while custom YAML maps stay at the root of `results/maps/`. Generated DA-event rows use four columns: `open loop`, `prior`, `posterior`, and `reference`. Snow-state reference columns show `posterior - prior` DA increments, while FSC and wet-snow reference columns show the satellite observation. Top-level sub-domain SCF events use a taller same-file layout with snow-cover panels above the snow-depth response. Generated `wet_snow_line` DA-event maps show spatial WSF without WSLA contours in the first row and derived WSLA contours only in the elevation-band WSF row.
 - Map panels with `show_station_marker: true` retain the forcing-only marker by default. Set `station_marker_mode: sources_and_roles` to classify forcing and snow-observation stations using `station_match_tolerance_m` (10 m by default). The classified mode reads coordinates and role flags from the configured `stations_da_metadata.csv`; `station_categories` adds its four-class legend. Overview panels can opt into full subdomain ID labels with `show_subdomain_labels: true`.
 - `sigma_rh` is interpreted as a dew-point-temperature perturbation scale in K for both shipped projects.
