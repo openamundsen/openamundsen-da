@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add optional terrain-unit mapping during project preparation. Each domain
   or DA subdomain gets a model-grid GeoTIFF, a lookup of occupied elevation,
   aspect and slope classes and a map that can also appear in custom layouts.
+  Projects can set custom slope breaks and pool aspects independently in each class.
 - Add opt-in project-map markers that distinguish forcing, snow-observation,
   co-located and holdout stations, with holdouts using a smaller black `x`
   rendered above other station markers, plus optional subdomain ID labels.

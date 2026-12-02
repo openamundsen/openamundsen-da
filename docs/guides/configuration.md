@@ -480,6 +480,24 @@ their aspect sector. With `slope_classes: false`, the mapping uses elevation
 and aspect alone. Exactly level cells have no physical aspect and share a
 pooled class within their elevation band.
 
+To choose the slope breaks and aspect pooling for your project, replace the
+boolean with a list under the same key. For example:
+
+```yaml
+    slope_classes:
+      - {min_deg: 0, pool_aspects: true}
+      - {min_deg: 5, pool_aspects: false}
+      - {min_deg: 20, pool_aspects: true}
+      - {min_deg: 35, pool_aspects: false}
+```
+
+Each lower bound is inclusive. Start at 0 and list increasing angles below
+90°. The final class covers all remaining slopes. In this example, slopes
+from 20° to <35° share one unit per elevation band across all aspects.
+Slopes at 35° enter the directional class. Each pooled slope interval remains
+a distinct class. Exactly level cells are always pooled, including when the
+first class has `pool_aspects: false`.
+
 `openamundsen-da prepare PROJECT_DIR` creates the mapping and map before the
 first model run. In subdomain mode, `openamundsen-da subdomains prepare PROJECT_DIR`
 classifies each leaf separately. The setup DEM must use a projected CRS with
