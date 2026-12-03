@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -44,6 +44,7 @@ class ActiveStation:
     obs_csv: Path
     obs_time: pd.Timestamp
     obs_time_offset_seconds: float
+    obs_source_times: tuple[pd.Timestamp, ...]
     obs_value: float
     station_uncertainty_pct: float
     uncertainty_source: str
@@ -155,6 +156,7 @@ def _build_active_stations(
     station_ids: tuple[str, ...] = (),
     domain_wide: bool = True,
     configured_points: set[str] | None = None,
+    allow_empty: bool = False,
 ) -> list[ActiveStation]:
     """Resolve active stations with observation values and effective sigmas."""
     spec = station_variable_spec(variable)
@@ -221,6 +223,7 @@ def _build_active_stations(
                 obs_csv=obs_csv,
                 obs_time=obs_time,
                 obs_time_offset_seconds=obs_time_offset_seconds,
+                obs_source_times=obs_match.source_times,
                 obs_value=float(obs_value),
                 station_uncertainty_pct=float(sigma_terms.station_uncertainty_pct),
                 uncertainty_source=sigma_terms.uncertainty_source,
@@ -235,7 +238,7 @@ def _build_active_stations(
     if missing:
         raise ValueError(f"Reviewed station IDs unavailable for {variable} on {date.date()}: {sorted(missing)}")
 
-    if not active and domain_wide:
+    if not active and domain_wide and not allow_empty:
         raise ValueError(f"No active station observations found for {variable} on {date.date()} in {obs_dir}")
 
     if domain_wide and len(active) == 1:
@@ -249,24 +252,12 @@ def _build_active_stations(
             config.single_station_factor,
             inflated_sigma,
         )
-        active[0] = ActiveStation(
-            station_id=st.station_id,
-            obs_csv=st.obs_csv,
-            obs_time=st.obs_time,
-            obs_time_offset_seconds=st.obs_time_offset_seconds,
-            obs_value=st.obs_value,
-            station_uncertainty_pct=st.station_uncertainty_pct,
-            uncertainty_source=st.uncertainty_source,
-            sigma_abs_floor=st.sigma_abs_floor,
-            sigma_base=st.sigma_base,
-            sigma=inflated_sigma,
-            single_station_inflated=True,
-        )
+        active[0] = replace(st, sigma=inflated_sigma, single_station_inflated=True)
 
     return active
 
 
-def _station_coordinates(setup_dir: Path, spec: SetupGridSpec) -> dict[str, tuple[float, float]]:
+def station_coordinates(setup_dir: Path, spec: SetupGridSpec) -> dict[str, tuple[float, float]]:
     """Read named model output point coordinates in the setup CRS."""
     cfg = _read_yaml_file(find_setup_yaml(setup_dir)) or {}
     timeseries = (cfg.get("output_data") or {}).get("timeseries") or {}
@@ -302,7 +293,7 @@ def _station_units(
 def station_terrain_units(setup_dir: Path, project_dir: Path, unit_grid: np.ndarray) -> dict[str, int]:
     """Map named model output points to their containing active terrain units."""
     spec = resolve_setup_grid_spec(setup_dir)
-    return _station_units(spec, _station_coordinates(setup_dir, spec), unit_grid)
+    return _station_units(spec, station_coordinates(setup_dir, spec), unit_grid)
 
 
 def assimilate_station_for_date(
@@ -314,6 +305,7 @@ def assimilate_station_for_date(
     variable: str,
     station_ids: tuple[str, ...] = (),
     unit_grid: np.ndarray | None = None,
+    evidence_only: bool = False,
     terrain_prior: pd.DataFrame | None = None,
 ) -> StationAssimilationResult:
     """Assimilate one station variable for one ROI/date using point outputs."""
@@ -331,7 +323,7 @@ def assimilate_station_for_date(
 
     if unit_grid is not None:
         grid_spec = resolve_setup_grid_spec(setup_dir)
-        coordinates = _station_coordinates(setup_dir, grid_spec)
+        coordinates = station_coordinates(setup_dir, grid_spec)
 
     active_stations = _build_active_stations(
         obs_dir=config.obs_dir,
@@ -340,7 +332,7 @@ def assimilate_station_for_date(
         config=config,
         model_clock=model_clock,
         variable=variable,
-        station_ids=station_ids, domain_wide=unit_grid is None,
+        station_ids=station_ids, domain_wide=unit_grid is None, allow_empty=evidence_only,
         configured_points=set(coordinates) if transfer is not None else None,
     )
 
@@ -403,7 +395,10 @@ def assimilate_station_for_date(
                     "station_uncertainty_pct": station.station_uncertainty_pct,
                     "uncertainty_source": station.uncertainty_source,
                     "single_station_inflated": bool(station.single_station_inflated),
-                    "matched_obs_time": station.obs_time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "matched_obs_time": (
+                        station.obs_time.isoformat(sep=" ") if evidence_only
+                        else station.obs_time.strftime("%Y-%m-%d %H:%M:%S")
+                    ),
                     "obs_time_offset_seconds": station.obs_time_offset_seconds,
                     "matched_model_time": pd.Timestamp(model_time).strftime("%Y-%m-%d %H:%M:%S"),
                     "model_time_offset_seconds": model_time_offset_seconds,
@@ -414,6 +409,9 @@ def assimilate_station_for_date(
             )
 
     diagnostics_df = pd.DataFrame(diagnostics_rows)
+    if evidence_only and not diagnostics_df.empty:
+        sources = {st.station_id: "|".join(t.isoformat() for t in st.obs_source_times) for st in active_stations}
+        diagnostics_df["obs_source_times"] = diagnostics_df["station_id"].map(sources)
     if diagnostics_df.empty:
         diagnostics_df = pd.DataFrame(columns=["unit_id", "station_id", "member_id", "log_likelihood"])
     transfer_diagnostics = None
@@ -454,12 +452,15 @@ def assimilate_station_for_date(
                 )
             rows.append(row)
     weights_df = pd.DataFrame(rows)
-    weights_df["weight"] = weights_df.groupby("unit_id")["log_weight"].transform(lambda w: normalize_log_weights(w.to_numpy()))
-    if not diagnostics_df.empty:
+    if evidence_only:
+        weights_df = weights_df.drop(columns="log_weight")
+    else:
+        weights_df["weight"] = weights_df.groupby("unit_id")["log_weight"].transform(lambda w: normalize_log_weights(w.to_numpy()))
+    if not evidence_only and not diagnostics_df.empty:
         diagnostics_df = diagnostics_df.merge(
             weights_df[["unit_id", "member_id", "weight", "log_weight"]], on=["unit_id", "member_id"], validate="many_to_one",
         ).rename(columns={"weight": "final_weight", "log_weight": "final_log_weight"})
-        diagnostics_df = diagnostics_df.sort_values(["station_id", "member_id"]).reset_index(drop=True)
+    diagnostics_df = diagnostics_df.sort_values(["station_id", "member_id"]).reset_index(drop=True)
     if unit_grid is None:
         weights_df = weights_df.drop(columns="unit_id")
         diagnostics_df = diagnostics_df.drop(columns="unit_id")
@@ -474,6 +475,7 @@ def assimilate_station_hs_for_date(
     date: datetime,
     station_ids: tuple[str, ...] = (),
     unit_grid: np.ndarray | None = None,
+    evidence_only: bool = False,
     terrain_prior: pd.DataFrame | None = None,
 ) -> StationAssimilationResult:
     """Assimilate station snow depth (HS) observations for one DA date."""
@@ -482,7 +484,7 @@ def assimilate_station_hs_for_date(
         step_dir=step_dir,
         ensemble=ensemble,
         date=date,
-        station_ids=station_ids, unit_grid=unit_grid, terrain_prior=terrain_prior,
+        station_ids=station_ids, unit_grid=unit_grid, terrain_prior=terrain_prior, evidence_only=evidence_only,
         variable="station_hs",
     )
 
@@ -495,6 +497,7 @@ def assimilate_station_swe_for_date(
     date: datetime,
     station_ids: tuple[str, ...] = (),
     unit_grid: np.ndarray | None = None,
+    evidence_only: bool = False,
 ) -> StationAssimilationResult:
     """Assimilate station SWE observations for one DA date."""
     return assimilate_station_for_date(
@@ -502,6 +505,6 @@ def assimilate_station_swe_for_date(
         step_dir=step_dir,
         ensemble=ensemble,
         date=date,
-        station_ids=station_ids, unit_grid=unit_grid,
+        station_ids=station_ids, unit_grid=unit_grid, evidence_only=evidence_only,
         variable="station_swe",
     )
