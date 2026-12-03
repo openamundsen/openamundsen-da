@@ -283,10 +283,10 @@ Notes:
 - Station absolute sigma floors are configured per station in `stations_da_metadata.csv` via `hs_sigma_abs_min` and `swe_sigma_abs_min`.
 - See [Station Assimilation]({{ site.baseurl }}{% link guides/station-assimilation.md %}) for the method logic, effective sigma definition, single-station handling, and diagnostics.
 - Observation class mappings and product tags are configured under project YAML `obs.*`.
-- `data_assimilation.benchmark` does not enable or disable benchmarking; the project pipeline always runs it. This block extends the benchmark scope and controls benchmark output location and plot writing. The benchmark presentation itself is fixed and lean: one assimilation-date skill plot plus two compact summary tables.
+- `data_assimilation.benchmark` does not enable or disable benchmarking; the sequential PF pipeline always runs it. This block extends the benchmark scope and controls benchmark output location and plot writing. The benchmark presentation itself is fixed and lean: one assimilation-date skill plot plus two compact summary tables.
 - `independent_variables` may currently list only the DA-supported families: `scf`, WSF (`wet_snow`), WSLA (`wet_snow_line`), `station_hs`, `station_swe`.
 - `score_station_sigma_threshold` optionally excludes high-uncertainty station rows from non-sigma-aware benchmark metrics (`CRPSS`, `NER`) while leaving sigma-aware `zSkill` unchanged. The threshold is compared against the resolved station uncertainty percent from `obs/stations/stations_da_metadata.csv`.
-- `prior_forcing.random_seed` and `resampling.seed` are required non-negative
+- For the sequential PF, `prior_forcing.random_seed` and `resampling.seed` are required non-negative
   seeds. The default forcing refresh also requires `rejuvenation.seed`. With
   `random_walk`, the prior seed drives both initialization and temporal
   innovations. The legacy `rejuvenation` block may be omitted. Random draws
@@ -407,6 +407,83 @@ Notes:
   `swe_instantaneous` and `liquid_water_content_instantaneous` model outputs.
   Observation time is matched to the unique nearest model timestep within half
   a timestep; ties and larger offsets are rejected.
+
+### Particle batch smoothing
+
+Set `data_assimilation.method: particle_batch_smoother` in a `run_mode: single`
+project for retrospective snow reanalysis. The default method is `particle_filter`. A smoother member runs
+through the entire window with its own snow and forcing history. At the end,
+the smoother sums that member's Gaussian log likelihoods from accepted
+observation dates, assuming conditionally independent observation errors
+across dates. It normalizes the resulting weights across members and applies
+the same final weights to every date, including dates before the observations.
+This is the basic particle batch smoother of [Margulis et al. (2015), Eq. 13](https://doi.org/10.1175/JHM-D-14-0177.1).
+
+```yaml
+data_assimilation:
+  method: particle_batch_smoother
+  spatial_mode: domain_wide
+  particle_batch_smoother:
+    water_year_start: {month: 10, day: 1}
+    snow_at_boundary: carry
+    forcing_persistence:
+      air_temperature: fixed
+      precipitation: {decorrelation_hours: 24}
+```
+
+By default one window spans the project. Set `water_year_start` to split a
+continuous project at midnight on a recurring month and day. Project bounds
+truncate the first and last windows. Each window starts with equal weights
+and a fresh set of forcing corrections. Each member keeps its own physical
+state at a boundary. Set `snow_at_boundary: reset` to initialize its snow
+category to the model's snow-free values while preserving its soil state.
+The first window uses the normal model initialization.
+
+Forcing persistence can be set for `air_temperature`, `precipitation`,
+`dew_point` and `shortwave`. Unspecified variables use one fixed draw per
+member and window. With `decorrelation_hours`, the Gaussian offset or log
+multiplier follows a stationary first-order autoregressive process with
+correlation exp(−Δt/τ) at the model timestep. The prior spread and mean
+parameters keep their original interpretation. The first window shares its
+initial perturbation draws with a PF project using the same prior and seed.
+Matching seeds across separate projects pairs their initial draws even when
+their start dates differ. Use distinct seeds for independent replicates.
+Subsequent windows use their start date to key the new draw. Remove PF resampling,
+rejuvenation and random-walk settings when switching to the smoother.
+
+In `domain_wide` each date contributes one likelihood per member. In
+`semi_distributed`, configure `terrain_units`. Each unit uses its own final
+weights for the cell trajectories it contains. Each station informs its
+host unit. A unit with zero accepted dates keeps its equal-weight ensemble.
+The usual satellite footprints, station observations and uncertainties apply.
+Schedule a single observation variable per date. Aspect-wide wet snow line
+altitude is supported in domain-wide mode.
+
+Use the normal `prepare`, `run` and `render` commands. Configure daily,
+unaggregated `snow.swe` and `snow.depth` grids named `swe_daily` and
+`snowdepth_daily`. The smoother retains the complete member trajectories
+(`output.retention: full`, the PBS default). `results/pbs/windows.json`
+indexes the windows. Member manifests record the original grid and point file
+hashes, which are checked when the run is reused. Within each window:
+
+| File | Contents |
+| --- | --- |
+| `evidence.csv` | Dated observation likelihoods and acceptance status per member and spatial support |
+| `weights.csv` | Terminal weights, accepted-date counts and effective sample size |
+| `daily_grids.nc` | Daily prior and posterior means and 5th–95th percentiles for cell SWE and snow depth |
+| `daily_summaries.csv` | Station and spatial-support summaries, computed from member trajectories |
+| `station_observations.csv` | Station measurements used in the figures and their assimilation or evaluation role |
+| `catchment_swe.csv` | Catchment-mean SWE in mm and corresponding snow water storage in m³ |
+| `plots/summary.pdf` | Window figures including weight concentration and snow time series |
+
+Terrain-unit percentiles summarize the ensemble of unit averages. Catchment
+storage integrates local posterior means over the fixed active catchment area,
+including snow-free cells. In domain-wide mode the common weights also define a
+catchment uncertainty range. In terrain-unit mode the joint distribution across
+units is unspecified, so the catchment figure shows a posterior mean.
+For a station update, `obs_source_times` in the step station diagnostics identifies
+the measurement timestamps used for interpolation.
+The `smoother_manifest_path` field of the run result points to the window index.
 
 ### Forcing random walks
 

@@ -48,6 +48,8 @@ def output_retention_mode(project_dir: Path) -> str:
     run_mode = str(cfg.get("run_mode", "")).strip().lower()
     default_mode = "full" if run_mode == "subdomain" else "compact"
     da_cfg = cfg.get("data_assimilation") or {}
+    if da_cfg.get("method") == "particle_batch_smoother":
+        default_mode = "full"
     out_cfg = da_cfg.get("output") or {}
     mode = str(out_cfg.get("retention", default_mode)).strip().lower()
     if mode not in {"compact", "full"}:

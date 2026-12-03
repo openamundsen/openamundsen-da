@@ -60,7 +60,7 @@ def load_assimilation_events(project_dir: Path) -> list[AssimilationEvent]:
     if not isinstance(da_cfg, dict):
         raise ValueError(f"Missing required configuration key: {project_yaml} -> data_assimilation")
     raw_events = project_event_rows(project_dir, cfg)
-    if not isinstance(raw_events, list) or not raw_events:
+    if not isinstance(raw_events, list) or (not raw_events and da_cfg.get("method") != "particle_batch_smoother"):
         raise ValueError(f"No assimilation_events found in {project_yaml}")
 
     for idx, entry in enumerate(raw_events, start=1):

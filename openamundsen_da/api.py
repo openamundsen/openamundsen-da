@@ -30,10 +30,12 @@ from openamundsen_da.manifests import (
     write_manifest_atomic,
 )
 from openamundsen_da.io.paths import (
+    default_results_dir,
     list_member_dirs,
     list_steps_sorted,
     member_run_manifest_path,
     open_loop_dir,
+    member_dir_for_index,
 )
 from openamundsen_da.methods.pf.terrain_analysis import terrain_analysis_paths
 from openamundsen_da.methods.viz.reports import build_project_collection_pdf
@@ -264,6 +266,10 @@ def render_project(project_dir: str | Path, *, max_workers: int | None = None) -
     """Strictly regenerate configured plots, maps and project report."""
     config = load_project_configuration(project_dir)
     try:
+        if config.project["data_assimilation"].get("method") == "particle_batch_smoother":
+            from openamundsen_da.pipeline.batch_smoother import render_batch_project
+
+            return render_batch_project(config.project_dir)
         return render_required_project_outputs(config.project_dir, max_workers=max_workers)
     except Exception as exc:
         if isinstance(exc, ProjectRenderError):
@@ -299,14 +305,28 @@ def _software_version() -> str:
         return __version__
 
 
-def _required_run_outputs(config: ProjectConfiguration) -> tuple[Path, Path]:
+def _required_run_outputs(config: ProjectConfiguration) -> tuple[Path | None, Path | None]:
     compact = (config.project_dir / "results" / "grids" / "da_output_grids.nc").resolve()
     benchmark = (config.project_dir / "results" / "benchmark" / "manifest.json").resolve()
     perf_csv = (config.project_dir / "results" / "plots" / "perf" / "project_perf_metrics.csv").resolve()
     perf_plot = (config.project_dir / "results" / "plots" / "perf" / "project_perf.png").resolve()
-    missing = [path for path in (compact, benchmark, perf_csv, perf_plot) if not path.is_file()]
+    batch = config.project["data_assimilation"].get("method") == "particle_batch_smoother"
+    required = [perf_csv, perf_plot]
+    if batch:
+        root = config.project_dir / "results" / "pbs"
+        required.append(root / "windows.json")
+        for step in list_steps_sorted(config.project_dir):
+            required.extend(root / step.name / name for name in (
+                "analysis_manifest.json", "weights.csv", "evidence.csv", "daily_grids.nc",
+                "daily_summaries.csv", "station_observations.csv", "catchment_swe.csv", "plots/summary.pdf",
+            ))
+    else:
+        required.extend([compact, benchmark])
+    missing = [path for path in required if not path.is_file()]
     if missing:
         raise ProjectRunError("Required run output(s) missing: " + ", ".join(str(path) for path in missing))
+    if batch:
+        return None, None
     try:
         benchmark_data = json.loads(benchmark.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -316,15 +336,37 @@ def _required_run_outputs(config: ProjectConfiguration) -> tuple[Path, Path]:
     return compact, benchmark
 
 
+def _pbs_member_manifests(config: ProjectConfiguration) -> list[Path]:
+    """Verify retained trajectories and return their member manifests for project provenance."""
+    from openamundsen_da.core.runner import validate_pbs_trajectories
+
+    count = int(config.project["data_assimilation"]["prior_forcing"]["ensemble_size"])
+    manifests = []
+    for step in list_steps_sorted(config.project_dir):
+        members = [open_loop_dir(step), *(member_dir_for_index(step, i) for i in range(1, count + 1))]
+        for member in members:
+            path = member_run_manifest_path(member)
+            try:
+                data = load_manifest(path) or {}
+                validate_pbs_trajectories(default_results_dir(member), data.get("pbs_trajectories"))
+            except (ValueError, OSError) as exc:
+                raise ProjectRunError(f"Cannot verify retained PBS member output at {path}: {exc}") from exc
+            manifests.append(path)
+    return manifests
+
+
 def _forcing_run_outputs(config: ProjectConfiguration) -> list[Path]:
     """Collect particle forcing artifacts while restart states are still available."""
     da = config.project["data_assimilation"]
-    local = da.get("spatial_mode") == "semi_distributed"
-    walking = "random_walk" in da
+    batch = da.get("method") == "particle_batch_smoother"
+    local = da.get("spatial_mode") == "semi_distributed" and not batch
+    walking = "random_walk" in da or batch
     if not local and not walking:
         return []
     steps = list_steps_sorted(config.project_dir)
     files = [path for step in steps[:-1] for path in terrain_analysis_paths(step)] if local else []
+    if batch:
+        files.extend(_pbs_member_manifests(config))
     if walking:
         checkpoints = walk_forcing_files(config.project_dir)
         manifests = {member_run_manifest_path(path.parent) for path in checkpoints}
@@ -436,6 +478,8 @@ def _result_from_manifest(
         skipped_members=int(manifest.get("skipped_members", 0)),
         compact_output_path=compact,
         benchmark_manifest_path=benchmark,
+        smoother_manifest_path=(config.project_dir / manifest["smoother_manifest"]).resolve()
+        if manifest.get("smoother_manifest") else None,
         render_result=render_result,
         cleanup_result=cleanup_result,
         duration_seconds=float(manifest.get("duration_seconds", 0.0)),
@@ -456,7 +500,8 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
 
     da = config.project["data_assimilation"]
     reviewed = "reviewed_events" in preparation or reviewed_schedule(da)
-    if reviewed or "terrain_units" in da or "terrain_units" in preparation:
+    batch = da.get("method") == "particle_batch_smoother"
+    if batch or reviewed or "terrain_units" in da or "terrain_units" in preparation:
         _, current_digest = _preparation_inputs(config)
         if (preparation.get("input_digest") != current_digest
                 or (reviewed and preparation.get("reviewed_events") != da["assimilation_events"])):
@@ -479,6 +524,8 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
             current_outputs = file_inventory(root=config.setup_dir, files=output_paths)
             if inventory_digest(current_outputs) != existing.get("output_digest"):
                 raise ProjectRunError(f"Completed run outputs no longer match {manifest_path}")
+            if batch:
+                _pbs_member_manifests(config)
             return _result_from_manifest(
                 config=config,
                 manifest_path=manifest_path,
@@ -563,7 +610,7 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
             )
         if capture_perf_snapshot(
             PerfMonitorConfig(project_dir=config.project_dir, run_start=started_at)
-        ):
+        ) and not batch:
             for report_path in render_result.report_paths:
                 build_project_collection_pdf(project_dir=config.project_dir, output=report_path)
         validate_retained_consumers(config.project_dir, require_complete=True)
@@ -583,8 +630,8 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
                 "duration_seconds": duration,
                 "completed_members": completed,
                 "skipped_members": skipped,
-                "compact_output": compact.relative_to(config.project_dir).as_posix(),
-                "benchmark_manifest": benchmark.relative_to(config.project_dir).as_posix(),
+                "compact_output": compact.relative_to(config.project_dir).as_posix() if compact else None,
+                "benchmark_manifest": benchmark.relative_to(config.project_dir).as_posix() if benchmark else None,
                 "render": _render_data(render_result, config.project_dir),
                 "cleanup": _cleanup_data(cleanup_result, config.project_dir),
                 "outputs": outputs,
@@ -597,6 +644,8 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
                 ],
             }
         )
+        if batch:
+            manifest["smoother_manifest"] = "results/pbs/windows.json"
         manifest["stages"]["cleanup"] = "success"
         write_manifest_atomic(manifest_path, manifest)
     except BaseException as exc:

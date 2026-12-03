@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 import pandas as pd
+import pytest
 from ruamel.yaml import YAML
 
 from openamundsen_da.observer.satellite_scf import (
@@ -301,3 +302,38 @@ class FractionObsPrepareTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_pbs_assigns_selected_acquisition_to_its_local_water_year(tmp_path):
+    from openamundsen_da.methods.pbs.windows import window_steps_for_events
+    from openamundsen_da.util.da_events import load_assimilation_events
+
+    setup = tmp_path / "alps"
+    project = setup / "projects/winter"
+    _write_yaml(setup / "alps.yml", {"timestep": "3h", "timezone": 1})
+    source = project / "winter.yml"
+    cfg = {
+        "start_date": "2024-09-30 06:00:00", "end_date": "2024-10-02 12:00:00",
+        "obs": {"snowcover": {"dir": "obs/snowcover", "product_tag": "FSC"}},
+        "data_assimilation": {"method": "particle_batch_smoother", "assimilation_events": [
+            {"date": "2024-09-30", "variable": "scf"},
+            {"date": "2024-10-01", "variable": "station_hs", "observation_time": "2024-10-01T05:00:00Z"},
+        ]},
+    }
+    _write_yaml(source, cfg)
+    steps = [project / "steps/step_00_init", project / "steps/step_01_20241001"]
+    _write_step(steps[0], start_date=cfg["start_date"], end_date="2024-09-30 21:00:00")
+    _write_step(steps[1], start_date="2024-10-01 00:00:00", end_date=cfg["end_date"])
+    summary = setup / "summary.csv"
+    pd.DataFrame([{"date": "2024-09-30", "acquisition_time": "2024-09-30T23:00:00Z", "scf": .4}]).to_csv(
+        summary, index=False,
+    )
+    generate_scf_obs(project, summary, product="FSC", overwrite=True)
+    artifact = steps[1] / "obs/obs_scf_FSC_20240930.csv"
+    assert pd.read_csv(artifact).matched_model_time.tolist() == ["2024-10-01T00:00:00"]
+    assert window_steps_for_events(steps, load_assimilation_events(project)) == [steps[1], steps[1]]
+
+    cfg["data_assimilation"]["assimilation_events"][1]["observation_time"] = "2024-09-30T23:00:00Z"
+    _write_yaml(source, cfg)
+    with pytest.raises(ValueError, match="does not match the scheduled update"):
+        window_steps_for_events(steps, load_assimilation_events(project))

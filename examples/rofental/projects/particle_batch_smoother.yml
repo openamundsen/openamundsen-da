@@ -1,0 +1,32 @@
+# Copy to projects/particle_batch_smoother/particle_batch_smoother.yml in a working setup.
+# Short software example with illustrative forcing spread and two station dates.
+run_mode: single
+start_date: '2022-11-15'
+end_date: '2022-11-23'
+obs:
+  stations: {dir: obs/stations}
+data_assimilation:
+  method: particle_batch_smoother
+  spatial_mode: semi_distributed
+  terrain_units: {elevation_band_m: 300, aspect_sectors: 4, slope_classes: false}
+  prior_forcing:
+    ensemble_size: 4
+    random_seed: 7
+    sigma_t: 1.0
+    mu_p: -0.055
+    sigma_p: 0.6
+    sigma_rh: 1.2
+    sigma_sw: 0.15
+  particle_batch_smoother:
+    forcing_persistence:
+      precipitation: {decorrelation_hours: 24}
+  assimilation_events:
+    - {date: '2022-11-17', variable: station_hs}
+    - {date: '2022-11-20', variable: station_hs}
+  station:
+    default_station_uncertainty_pct: 25
+    min_station_uncertainty_pct: 10
+    single_station_factor: 2.0
+  uncertainty: {}
+  landcover_mask: {enabled: false}
+  output: {retention: full}

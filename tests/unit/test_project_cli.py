@@ -327,6 +327,7 @@ def test_project_impl_consumes_preadmitted_budget_before_opening_runtime_log(
     config = SimpleNamespace(
         project_dir=project_dir.resolve(),
         setup_dir=setup_dir.resolve(),
+        project={"data_assimilation": {}},
     )
     monkeypatch.setattr(project_cli, "load_project_configuration", lambda _project: config)
     monkeypatch.setattr(project_cli, "_list_steps_sorted", lambda _project: [step])
@@ -362,6 +363,7 @@ def test_full_retention_does_not_create_a_disposable_runtime_generation(
     config = SimpleNamespace(
         project_dir=project_dir.resolve(),
         setup_dir=setup_dir.resolve(),
+        project={"data_assimilation": {}},
     )
     monkeypatch.setattr(project_cli, "load_project_configuration", lambda _project: config)
     monkeypatch.setattr(project_cli, "_list_steps_sorted", lambda _project: [step])

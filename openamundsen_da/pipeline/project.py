@@ -368,8 +368,11 @@ def _run_assimilation_for_event(
     assim_dt: datetime,
     unit_grid: np.ndarray | None = None,
     terrain_prior: pd.DataFrame | None = None,
+    evidence_only: bool = False,
 ) -> tuple[pd.DataFrame, Path | None, pd.DataFrame | None]:
     local = {"unit_grid": unit_grid} if unit_grid is not None else {}
+    if evidence_only:
+        local["evidence_only"] = True
     if ev.variable == "wet_snow_line":
         weights = assimilate_wet_snow_line_for_date(
             setup_dir=cfg.setup_dir,
@@ -380,6 +383,7 @@ def _run_assimilation_for_event(
             landcover_cfg=lc_cfg,
             obs_csv=None,
             product=ev.product,
+            **local,
         )
         return weights, None, None
     if ev.variable == "wet_snow":
@@ -406,7 +410,7 @@ def _run_assimilation_for_event(
             station_ids=ev.station_ids,
             **local,
         )
-        if unit_grid is not None and station_result.diagnostics.empty:
+        if (unit_grid is not None or evidence_only) and station_result.diagnostics.empty:
             return station_result.weights, None, station_result.transfer_diagnostics
         diag_csv = _write_station_diagnostics(
             assim_dir=assim_dir,
@@ -424,7 +428,7 @@ def _run_assimilation_for_event(
             station_ids=ev.station_ids,
             **local,
         )
-        if unit_grid is not None and station_result.diagnostics.empty:
+        if (unit_grid is not None or evidence_only) and station_result.diagnostics.empty:
             return station_result.weights, None, None
         diag_csv = _write_station_diagnostics(
             assim_dir=assim_dir,
@@ -635,6 +639,11 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
             f"Project {project_config.project_dir} belongs to setup {project_config.setup_dir}, "
             f"not configured setup {Path(cfg.setup_dir).resolve()}"
         )
+
+    if project_config.project["data_assimilation"].get("method") == "particle_batch_smoother":
+        from openamundsen_da.pipeline.batch_smoother import run_batch_project
+
+        return run_batch_project(cfg, project_config)
 
     live_plot_threads: list[threading.Thread] = []
 

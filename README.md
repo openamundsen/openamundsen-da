@@ -4,8 +4,8 @@
 
 openAMUNDSEN-DA is the data assimilation layer for the distributed snow and
 hydrological model [openAMUNDSEN](https://github.com/openamundsen/openamundsen).
-It prepares configured snow observations, executes sequential ensemble updates
-and writes reproducible diagnostics and compact gridded results.
+It prepares snow observations and supports sequential particle filtering and retrospective
+particle batch smoothing. Both methods produce gridded snow estimates and diagnostics.
 
 The project is a v0.9 research preview. The openAMUNDSEN-DA framework and its
 Rofental application are described in the
@@ -16,6 +16,7 @@ This repository documents the software interface and operational workflow.
 
 - [Installation](https://doc-da.openamundsen.org/installation.html)
 - [Observation Planner](docs/guides/observation-planner.md)
+- [Particle batch smoothing](docs/guides/configuration.md#particle-batch-smoothing)
 - [Terrain-unit particle filtering](docs/guides/configuration.md#terrain-units)
 - [Forcing random walks](docs/guides/configuration.md#forcing-random-walks)
 - [Input data](https://doc-da.openamundsen.org/guides/observations.html)
@@ -56,9 +57,9 @@ openamundsen-da render PROJECT_DIR --max-workers 24
 openamundsen-da clean PROJECT_DIR
 ```
 
-`clean` is preview-only unless `--apply` is supplied. A successful single-domain
-run already removes package-owned restart state after all configured outputs pass
-validation; member grids remain available.
+`clean` is preview-only unless `--apply` is supplied. The project
+retention policy controls cleanup after validation. The batch smoother retains
+member trajectories for retrospective analysis.
 
 Large domains use explicit data assimilation stages:
 

@@ -383,13 +383,18 @@ def _current_observation(row, current, shared):
 
 
 def _windows(project, timestep, dates):
-    from openamundsen_da.pipeline.project_skeleton import ProjectConfig, propagation_windows
+    from openamundsen_da.pipeline.project_skeleton import ProjectConfig, ProjectStepPlan, propagation_windows
 
     config = ProjectConfig(
         start=datetime.fromisoformat(str(project["start_date"])),
         end=datetime.fromisoformat(str(project["end_date"])),
         assimilation_event_dates=[datetime.combine(day, time.min) for day in sorted(dates)],
     )
+    if (project.get("data_assimilation") or {}).get("method") == "particle_batch_smoother":
+        # The smoother first matches against the continuous project clock, then
+        # assigns the matched instant to its winter, including local-midnight crossings.
+        timeline = ProjectStepPlan("project", config.start, config.end)
+        return dict.fromkeys(dates, timeline)
     return dict(zip(sorted(dates), propagation_windows(timestep, config)))
 
 
@@ -673,7 +678,7 @@ def validate_schedule(project_dir, *, schedule=None, inventory=None, rules=None,
         for target in target_dates(rule):
             if (rule.variable, target) not in assigned:
                 report.warnings.append(f"missing target {target} for {rule.variable}")
-    if not rows and not active:
+    if not rows and not active and da.get("method") != "particle_batch_smoother":
         report.errors.append("schedule: empty, expected date and variable rows")
     report.events.sort(key=lambda event: event["date"])
     return report
@@ -687,7 +692,7 @@ def project_event_rows(project_dir, project):
     report = validate_schedule(project_dir, project=project)
     if report.errors:
         raise ValueError("\n".join(report.errors))
-    if not report.events:
+    if not report.events and da.get("method") != "particle_batch_smoother":
         raise ValueError("No assimilation_events assigned for this project")
     return report.events
 

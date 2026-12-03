@@ -2,6 +2,21 @@
 
 This folder contains ready-to-use example data and setup layouts for `openamundsen_da`.
 
+## Try the particle batch smoother
+
+In a writable copy of `rofental`, run:
+
+```sh
+mkdir -p projects/particle_batch_smoother
+cp projects/particle_batch_smoother.yml projects/particle_batch_smoother/
+openamundsen-da prepare projects/particle_batch_smoother
+openamundsen-da run projects/particle_batch_smoother
+```
+
+The nine-day project uses two station snow-depth dates. Open
+`projects/particle_batch_smoother/results/pbs/step_00_init/plots/summary.pdf`
+to inspect the posterior and the terrain units that retained equal weights.
+
 ## Try terrain-unit station transfer
 
 [station_transfer.yml](rofental/projects/station_transfer.yml) runs two snow-depth updates in a
