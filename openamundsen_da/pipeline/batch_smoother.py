@@ -92,7 +92,7 @@ def run_batch_project(cfg, config):
     from openamundsen_da.methods.pbs.evidence import dated_evidence
     from openamundsen_da.pipeline.project import (
         _compute_prior_step_diagnostics, _find_roi, _resolve_wet_snow_classification_config,
-        _run_assimilation_for_event, _setup_logger, _storage_summary,
+        _run_assimilation_for_event, _saved_storage_summary, _setup_logger, _storage_summary,
     )
 
     project = cfg.project_dir
@@ -152,6 +152,9 @@ def run_batch_project(cfg, config):
             evidence.append(dated_evidence(event, rows))
 
         summary = summary.merged(_publish_window(cfg, step, evidence, members, units))
+        # Admission requests must replay the original payload, even when the
+        # model reuses a member and reports fewer bytes written on this attempt.
+        summary = _saved_storage_summary(step, summary, cfg.overwrite, "pbs_storage_accounting.json")
         windows.append({"step": step.name, "start": str(bounds["start_date"]), "end": str(bounds["end_date"]),
                         "observations": len(scheduled), "directory": step.name})
         logger.info("PBS window {} complete ({} scheduled dates)", step.name, len(scheduled))
