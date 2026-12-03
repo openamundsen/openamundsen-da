@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
 
 from openamundsen_da.core.terrain_forcing import walk_forcing_files
@@ -24,9 +23,9 @@ from openamundsen_da.methods.viz.maps.panel_renderers import (
 )
 from openamundsen_da.pipeline.cleanup import clean_project_artifacts
 from openamundsen_da.pipeline.rendering import validate_render_completion
+from openamundsen_da.subdomain.event_support import leaf_event_artifacts
 from openamundsen_da.subdomain.manifest import SubdomainManifest, SubdomainMeta
 from openamundsen_da.util.da_events import load_assimilation_events
-from openamundsen_da.util.da_observables import weights_csv_name
 from openamundsen_da.util.da_output import (
     output_retention_mode,
     validate_compact_output_file,
@@ -110,18 +109,7 @@ def _leaf_parent_support_files(subdomain: SubdomainMeta) -> tuple[Path, ...]:
                     "Full-retention leaf raw DA-event map support is incomplete: "
                     f"missing fields={missing_fields}, missing dates={missing_dates}"
                 )
-    for event in events:
-        name = weights_csv_name(
-            event.variable,
-            datetime.combine(event.date, datetime.min.time()),
-        )
-        matches = sorted((project_dir / "steps").glob(f"step_*/assim/{name}"))
-        if len(matches) != 1:
-            raise RuntimeError(
-                "Leaf parent support requires exactly one weights artifact for "
-                f"{event.date.isoformat()} {event.variable}; found {len(matches)}"
-            )
-        required.append(matches[0])
+    required.extend(leaf_event_artifacts(subdomain, events))
     missing = [path for path in required if not path.is_file() or path.is_symlink()]
     if missing:
         raise FileNotFoundError(f"Required retained leaf support is missing: {missing[0]}")

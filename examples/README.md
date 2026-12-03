@@ -2,6 +2,25 @@
 
 This folder contains ready-to-use example data and setup layouts for `openamundsen_da`.
 
+## Try terrain-unit station transfer
+
+[station_transfer.yml](rofental/projects/station_transfer.yml) runs two snow-depth updates in a
+short, ten-member Rofental project. Copy the file into a working copy of the bundled
+setup. From the examples directory, run the following in the framework environment.
+
+```bash
+mkdir -p rofental/projects/station_transfer
+cp rofental/projects/station_transfer.yml rofental/projects/station_transfer/
+openamundsen-da prepare rofental/projects/station_transfer
+openamundsen-da run rofental/projects/station_transfer --max-workers 10
+```
+
+Open `steps/*/assim/station_selection_*.csv` in the project to see which
+stations each terrain unit used. For a matched host-unit-only run, copy the
+project YAML into a separately named project (matching directory and YAML
+basename) and remove its `station.transfer` block.
+[Station transfer guide](../docs/guides/station-assimilation.md#snow-depth-transfer-between-terrain-units)
+
 ## What is inside
 
 ```text

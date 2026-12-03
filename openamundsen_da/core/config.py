@@ -25,8 +25,6 @@ Outputs
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from openamundsen.conf import parse_config
-from openamundsen.util import read_yaml_file, to_yaml
 from openamundsen_da.io.paths import abspath_relative_to
 from openamundsen_da.core.constants import (
     INPUT_DATA,
@@ -103,6 +101,9 @@ def load_merged_config(
     6) Basic validation of required keys
     7) Persist merged YAML near the member for provenance
     """
+    from openamundsen.conf import parse_config
+    from openamundsen.util import read_yaml_file, to_yaml
+
     setup_yaml = Path(setup_yaml)
     project_yaml = Path(project_yaml)
     step_yaml = Path(step_yaml)

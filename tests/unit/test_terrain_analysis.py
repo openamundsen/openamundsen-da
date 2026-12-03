@@ -191,3 +191,17 @@ def test_uncommitted_csv_mismatch_preserves_surviving_evidence(tmp_path):
     assert not analysis.exists() and not manifest.exists()
     _event(step, evidence, overwrite=True)
     assert len(load_terrain_analysis(step)) == len(evidence)
+
+
+def test_changed_predecessor_after_station_selection_rejected(tmp_path):
+    from openamundsen_da.methods.pf.terrain_analysis import load_terrain_prior
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    evidence = _evidence([.4, .3, .2, .1], None)
+    result = _event(first, evidence)
+    keys = result.set_index(["unit_id", "member_id"]).index[::-1]
+    incoming, digest = load_terrain_prior(second, first, keys)
+    np.testing.assert_array_equal(incoming.next_weight, result.next_weight[::-1])
+    _event(first, _evidence([.1, .2, .3, .4], None), overwrite=True)
+    with pytest.raises(ValueError, match="changed during station selection"):
+        _event(second, evidence, previous=first, selection_prior_sha256=digest)

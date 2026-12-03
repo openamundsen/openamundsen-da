@@ -12,6 +12,12 @@ from loguru import logger
 from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.io.paths import abspath_relative_to, find_project_yaml
 from openamundsen_da.util.config_validators import require_mapping
+from openamundsen_da.util.station_transfer_config import (
+    StationTransferConfig,
+    StationTransferTaper as StationTransferTaper,
+    station_transfer_config,
+    validate_protected_station_count as validate_protected_station_count,
+)
 
 
 STATION_DA_METADATA_FILENAME = "stations_da_metadata.csv"
@@ -42,6 +48,7 @@ class StationAssimilationConfig:
     default_station_uncertainty_pct: float
     min_station_uncertainty_pct: float
     single_station_factor: float
+    transfer: StationTransferConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -374,4 +381,5 @@ def load_station_assimilation_config(setup_dir: Path, project_dir: Path) -> Stat
         default_station_uncertainty_pct=default_pct,
         min_station_uncertainty_pct=min_pct,
         single_station_factor=single_station_factor,
+        transfer=station_transfer_config(da_cfg),
     )

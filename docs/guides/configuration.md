@@ -519,7 +519,9 @@ Schedule one of `scf`, `wet_snow`, `station_hs` or `station_swe` per date.
 Wet snow line altitude (`wet_snow_line`) currently requires the domain-wide
 filter. For station observations, the simulation at the station cell informs
 its terrain unit using the assigned uncertainty. The single-station inflation
-factor applies to domain-wide updates.
+factor applies to domain-wide updates. For station snow depth, configure
+`data_assimilation.station.transfer` to select observations separately
+for each receiving unit. [Station selection and transfer]({{ site.baseurl }}{% link guides/station-assimilation.md %}#snow-depth-transfer-between-terrain-units)
 
 Both filter modes use the valid satellite area overlapping each modeled cell
 to compute observed and modeled optical or wet snow fractions. The product’s

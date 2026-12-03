@@ -12,6 +12,7 @@ from openamundsen_da.terrain_units import terrain_unit_config
 from openamundsen_da.exceptions import ProjectValidationError
 from openamundsen_da.io.paths import find_project_yaml, find_setup_yaml
 from openamundsen_da.util.station_da import is_station_variable
+from openamundsen_da.util.station_transfer_config import station_transfer_config, station_transfer_depth_output
 from openamundsen_da.util.compact_grid_contract import compact_grid_configuration_errors
 from openamundsen_da.util.yaml_utils import read_yaml_mapping
 
@@ -508,6 +509,11 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
             errors.append(str(exc))
     variables = _validate_events(project, errors=errors)
     da = project.get("data_assimilation") if isinstance(project.get("data_assimilation"), dict) else {}
+    try:
+        if station_transfer_config(da) is not None and "station_hs" in variables:
+            station_transfer_depth_output(grids)
+    except ValueError as exc:
+        errors.append(str(exc))
     try:
         validate_random_walk(da, setup)
     except ValueError as exc:

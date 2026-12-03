@@ -267,3 +267,80 @@ def test_full_retention_scf_leaf_uses_raw_render_support_without_map_archive(
     assert rendered.status is WorkflowStatus.COMPLETED
     assert calls == ["tables", "maps", "report", "cleanup"]
     assert raw_grid.is_file()
+
+
+@pytest.mark.parametrize("retention", ["full", "compact"])
+def test_leaf_station_transfer_retains_verified_unit_evidence_and_reports_local_ess(tmp_path, monkeypatch, retention):
+    import pandas as pd
+
+    from openamundsen_da.methods.pf.terrain_analysis import analyze_terrain_event, terrain_analysis_paths
+    from openamundsen_da.subdomain.event_support import SubdomainEventSupportError, resolve_subdomain_event_plan
+    from openamundsen_da.subdomain import report as report_mod
+
+    subdomain = _subdomain(tmp_path, retention=retention)
+    project = subdomain.project_dir
+    subdomain.project_yaml = project / "demo.yml"
+    subdomain.dropped_events = []
+    subdomain.project_yaml.write_text(
+        "start_date: '2023-01-01'\n"
+        "data_assimilation:\n"
+        "  spatial_mode: semi_distributed\n"
+        "  station: {transfer: {selection: background_correlation, min_abs_correlation: 0.3}}\n"
+        "  assimilation_events: [{date: 2023-01-07, variable: station_hs}]\n"
+        f"  output: {{retention: {retention}}}\n",
+        encoding="utf-8",
+    )
+    step = project / "steps" / "step_01"
+    step.mkdir(parents=True)
+    (step / "step_01.yml").write_text("start_date: '2023-01-01'\n")
+    evidence = pd.DataFrame([
+        {"unit_id": unit, "member_id": member, "accepted": unit == 1,
+         "reason": "accepted" if unit == 1 else "no_eligible_station",
+         "log_likelihood": ll if unit == 1 else float("nan"), "sigma": 0.1}
+        for unit, values in ((1, [0, -2]), (2, [0, 0])) for member, ll in zip(["A", "B"], values)
+    ])
+    analyzed = analyze_terrain_event(
+        step_dir=step, previous_step_dir=None, unit_ids=[1, 2], member_ids=["A", "B"], evidence=evidence,
+        event_key="2023-01-07:station_hs", seed=1, ess_threshold=1,
+    )
+    selection = step / "assim" / "station_selection_20230107.csv"
+    selection.write_text("unit_id,station_id,used\n1,example,True\n")
+    render = project / "results" / "render_completion_manifest.json"
+    shared = [project / "results/grids/da_output_grids.nc",
+              finalization_mod.project_plots_maps_collection_pdf_path(project), render]
+    if retention == "compact":
+        shared.extend([finalization_mod.project_ensemble_points_path(project), finalization_mod.project_ensemble_forcing_path(project)])
+    for path in shared:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture")
+    monkeypatch.setattr(finalization_mod, "validate_compact_output_file", lambda **kwargs: None)
+    monkeypatch.setattr(finalization_mod, "validate_render_completion", lambda project: render)
+    monkeypatch.setattr(finalization_mod, "validate_retained_consumers", lambda *args, **kwargs: None)
+    monkeypatch.setattr(finalization_mod, "clean_project_artifacts",
+                        lambda *args, **kwargs: SimpleNamespace(failures=(), deleted_paths=(), freed_bytes=0))
+
+    finalized = finalization_mod.finalize_leaf(subdomain)
+    retained = {row["path"] for row in finalized["retained_support"]}
+    for path in (*terrain_analysis_paths(step), selection):
+        assert str(path.relative_to(subdomain.setup_dir)) in retained
+    manifest = SimpleNamespace(project_dir=project, subdomains={"S1": subdomain})
+    assert resolve_subdomain_event_plan(manifest, require_artifacts=True)[0]["status"] == "kept"
+    manifest.run_mode = "subdomain"
+    subdomain.status = "success"
+    subdomain.label = subdomain.id
+    subdomain.run_manifest = None
+    monkeypatch.setattr(report_mod.SubdomainManifest, "load", classmethod(lambda cls, path: manifest))
+    monkeypatch.setattr(report_mod, "ensure_run_mode", lambda *args, **kwargs: None)
+    outputs = report_mod.write_subdomain_reports(manifest_path=tmp_path / "manifest.json", out_dir=tmp_path)
+    rows = pd.read_csv(outputs["assimilation_stats"]).set_index("unit_id")
+    assert rows.index.tolist() == [1, 2]
+    assert (rows["n_members"] == 2).all()
+    assert rows["ess"].tolist() == pytest.approx(analyzed.groupby("unit_id").posterior_ess.first().tolist())
+    assert rows["accepted"].tolist() == [True, False]
+    summary, = pd.read_csv(outputs["assimilation_aggregate"]).to_dict("records")
+    assert summary["events_count"] == 1
+    assert summary["accepted_unit_updates"] == summary["rejected_unit_updates"] == 1
+    assert summary["ess_norm_mean"] == pytest.approx(rows.at[1, "ess"] / 2)
+    selection.unlink()
+    with pytest.raises(SubdomainEventSupportError, match="Missing station transfer selection"):
+        resolve_subdomain_event_plan(manifest, require_artifacts=True)

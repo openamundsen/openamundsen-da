@@ -289,3 +289,74 @@ This is standard particle-filter behavior and is especially important for strong
 - [Observation Processing]({{ site.baseurl }}{% link guides/observations.md %})
 - [Running the model]({{ site.baseurl }}{% link running.md %})
 - [Data Assimilation Methods]({{ site.baseurl }}{% link reference/da-methods.md %})
+
+## Snow-depth transfer between terrain units
+
+A semi-distributed project can use a snow-depth station to inform other terrain
+units in its domain or subdomain. For each station update, the filter pairs
+each member's predicted depth at the station with the same member's mean depth
+over the receiving unit. The ordinary Pearson correlation across members
+describes the background snow-depth relationship at that update. After
+selection, the filter evaluates the observation against each member's
+prediction **at the station** and updates weights in the receiving unit.
+Station selection follows the geographically restricted *klocal* approach.
+[Cluzet et al. (2021), §2.3.2](https://gmd.copernicus.org/articles/14/1595/2021/#section2.3.2)
+
+Add the following block under `data_assimilation.station` for the
+Rofental reference configuration. Omit it for host-unit-only assimilation.
+
+```yaml
+transfer:
+  selection: background_correlation
+  min_abs_correlation: 0.30
+  ess_target_ratio: 0.60
+```
+
+| Selection | With an accepted station in the unit | Without one |
+| --- | --- | --- |
+| `local_only_if_available` | Use only the accepted local stations. | Rank external stations by absolute correlation. |
+| `local_first` | Keep accepted local stations, then consider ranked external stations. | Rank external stations by absolute correlation. |
+| `background_correlation` | Screen and rank all stations together. | Rank external stations by absolute correlation. |
+
+A correlation-ranked station must exceed `min_abs_correlation` strictly.
+Negative and positive correlations of the same magnitude have equal rank.
+The instantaneous `snow.depth` grid (`snowdepth_instantaneous`) must match
+the station update time for every member. The unit mean includes bare ground
+at zero depth. An invalid depth anywhere on the active footprint for any
+member, or zero ensemble spread at either end, precludes a correlation-based
+update for that pair. Protected local observations use their point predictions.
+
+Optional controls apply in this order.
+
+1. `localization_radius_km` bounds external influence. Every active cell
+   center in the receiving unit must lie within the radius, including
+   disconnected patches. Omitting it leaves the project or leaf boundary.
+2. `max_stations` limits the ranked set before checking weight concentration.
+   Choose a cap large enough for all protected local stations at an update.
+3. An optional `taper` weakens the likelihood of an external station near the
+   correlation cutoff. Set `full_strength_abs_correlation` and
+   `max_error_sd_multiplier` together. For example, 0.65 and 8 give nominal
+   uncertainty at |r| ≥ 0.65. Between the thresholds the error standard
+   deviation is multiplied by `max_error_sd_multiplier ** (u ** 2)`, where
+   `u = (full_strength_abs_correlation - abs(r)) / (full_strength_abs_correlation - min_abs_correlation)`.
+   This optional extension adapts a correlation taper tested in ensemble
+   smoothing. [Vossepoel et al. (2025), Eqs. 7–10](https://doi.org/10.1175/MWR-D-24-0269.1)
+4. `ess_target_ratio` sets the optional station-selection effective sample
+   size (ESS) target as a fraction of ensemble size. Start each trial from the
+   same incoming unit weights. Remove the weakest eligible station first.
+   Protected local observations remain at their nominal strength. A last
+   external observation can contribute at reduced strength if its update can
+   reach the target. Otherwise the unit carries its prior. The separate
+   `resampling.ess_threshold_ratio` controls subsequent particle resampling.
+
+In each station step, inspect `assim/station_selection_YYYYMMDD.csv` for the
+station choices, signed correlations, likelihood strengths and ESS by
+receiving unit. Use `assim/terrain_analysis.csv` for posterior particle weights
+and the ancestry propagated to the next window. Snow water equivalent
+observations retain their existing station-unit footprint.
+
+Independent subdomains select from the stations available inside each leaf.
+Both full and compact retention preserve the selection CSV and terrain
+analysis for each station update. The parent report lists ESS by terrain
+unit and date so that units with and without accepted evidence can be
+distinguished.

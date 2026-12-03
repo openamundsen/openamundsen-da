@@ -315,3 +315,76 @@ def test_subdomain_event_filter_requires_external_final_selection(tmp_path: Path
 
     with pytest.raises(ProjectValidationError, match="Finalize every project or leaf schedule"):
         load_project_configuration(project_dir)
+
+
+def test_station_transfer_configured_project_and_station_operator_share_contract(tmp_path: Path) -> None:
+    from openamundsen_da.util.station_da import load_station_assimilation_config
+
+    project_dir = _write_valid_project(tmp_path)
+    project_path = project_dir / "winter.yml"
+    setup_dir = project_dir.parent.parent
+    setup_path = setup_dir / "alpine.yml"
+    content = (
+        project_path.read_text()
+        .replace("variable: scf", "variable: station_hs")
+        .replace(
+            "data_assimilation:\n",
+            """data_assimilation:
+  spatial_mode: semi_distributed
+  terrain_units: {elevation_band_m: 200, aspect_sectors: 4, slope_classes: true}
+  station:
+    default_station_uncertainty_pct: 25
+    min_station_uncertainty_pct: 10
+    single_station_factor: 2
+    transfer:
+      selection: local_first
+      min_abs_correlation: 0.3
+      localization_radius_km: 8
+      max_stations: 2
+      ess_target_ratio: 0.6
+      taper: {full_strength_abs_correlation: 0.65, max_error_sd_multiplier: 8}
+""",
+        )
+    )
+    project_path.write_text(content)
+    with pytest.raises(ProjectValidationError, match="snowdepth_instantaneous"):
+        load_project_configuration(project_dir)
+    setup_path.write_text(
+        setup_path.read_text() + "    variables: [{var: snow.depth, name: snowdepth_instantaneous}]\n"
+    )
+    load_project_configuration(project_dir)
+    transfer = load_station_assimilation_config(setup_dir, project_dir).transfer
+    assert transfer.selection == "local_first"
+    assert (transfer.min_abs_correlation, transfer.localization_radius_km, transfer.max_stations) == (0.3, 8, 2)
+    assert transfer.ess_target_ratio == 0.6
+    assert (transfer.taper.full_strength_abs_correlation, transfer.taper.max_error_sd_multiplier) == (0.65, 8)
+    project_path.write_text(content.replace("spatial_mode: semi_distributed", "spatial_mode: domain_wide"))
+    with pytest.raises(ProjectValidationError, match="requires data_assimilation.spatial_mode: semi_distributed"):
+        load_project_configuration(project_dir)
+
+
+@pytest.mark.parametrize(
+    "override, key",
+    [
+        ({"selection": "local"}, "selection"),
+        ({"min_abs_correlation": None}, "min_abs_correlation"),
+        ({"min_abs_correlation": 1}, "min_abs_correlation"),
+        ({"min_abs_correlation": float("nan")}, "min_abs_correlation"),
+        ({"ess_target_ratio": 0}, "ess_target_ratio"),
+        ({"ess_target_ratio": True}, "ess_target_ratio"),
+        ({"max_stations": 1.5}, "max_stations"),
+        ({"max_stations": 0}, "max_stations"),
+        ({"localization_radius_km": float("inf")}, "localization_radius_km"),
+        ({"localization_radius_km": -1}, "localization_radius_km"),
+        ({"ess_threshold_ratio": 0.6}, "Unknown configuration key"),
+        ({"taper": {}}, "full_strength_abs_correlation"),
+        ({"taper": {"full_strength_abs_correlation": 0.3}}, "must exceed"),
+        ({"taper": {"full_strength_abs_correlation": 1, "max_error_sd_multiplier": 0.5}}, "max_error_sd_multiplier"),
+    ],
+)
+def test_station_transfer_rejects_invalid_controls(override: dict, key: str) -> None:
+    from openamundsen_da.util.station_transfer_config import station_transfer_config
+
+    section = {"selection": "background_correlation", "min_abs_correlation": 0.3, **override}
+    with pytest.raises(ValueError, match=key):
+        station_transfer_config({"spatial_mode": "semi_distributed", "station": {"transfer": section}})

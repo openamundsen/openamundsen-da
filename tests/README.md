@@ -115,6 +115,7 @@ Current coverage areas include:
 - setup skeleton behavior
 - statistics helper functions
 - assimilation requirement validation prechecks
+- terrain-unit station selection, exact-time NetCDF and GeoTIFF forecasts, likelihood tapering and ESS-based selection from carried particle weights
 
 Runner command wrapper: `scripts/ci/run_unit_tests.sh`
 
