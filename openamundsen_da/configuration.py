@@ -37,6 +37,8 @@ _DA_KEYS = {
     "h_of_x",
     "landcover_mask",
     "likelihood",
+    "method",
+    "particle_batch_smoother",
     "output",
     "prior_forcing",
     "random_walk",
@@ -182,7 +184,42 @@ def validate_random_walk(da: dict[str, Any], setup: dict[str, Any]) -> None:
         WalkConfig.parse(da["random_walk"], timestep)
 
 
-def _validate_pf_stages(da: dict[str, Any], *, errors: list[str]) -> None:
+def _validate_method(da, setup, run_mode, errors):
+    method = da.get("method", "particle_filter")
+    if method not in ("particle_filter", "particle_batch_smoother"):
+        errors.append("data_assimilation.method must be particle_filter or particle_batch_smoother")
+    if method == "particle_batch_smoother":
+        from openamundsen_da.core.forcing_persistence import validate_pbs_forcing
+        from openamundsen_da.methods.pbs.summaries import validate_summary_grids
+        from openamundsen_da.methods.pbs.windows import water_year_start
+
+        options = da.get("particle_batch_smoother", {})
+        if not isinstance(options, dict):
+            errors.append("particle_batch_smoother must be a mapping")
+        else:
+            _unknown_keys(options, {"water_year_start", "snow_at_boundary", "forcing_persistence"},
+                          path="particle_batch_smoother", errors=errors)
+            try:
+                water_year_start(options)
+                validate_pbs_forcing(da)
+                validate_summary_grids(setup)
+            except ValueError as exc:
+                errors.append(str(exc))
+            if options.get("snow_at_boundary", "carry") not in ("carry", "reset"):
+                errors.append("snow_at_boundary must be carry or reset")
+        if "rejuvenation" in da or "resampling" in da:
+            errors.append("Remove PF resampling and rejuvenation settings for the particle batch smoother")
+        if isinstance(da.get("station"), dict) and da["station"].get("transfer") is not None:
+            errors.append("The basic PBS uses local station evidence and requires station transfer off")
+        if isinstance(da.get("output"), dict) and da["output"].get("retention", "full") != "full":
+            errors.append("The PBS retains member trajectories and requires output.retention: full")
+        if run_mode != "single":
+            errors.append("The PBS requires a single project in domain_wide or semi_distributed spatial mode")
+    elif "particle_batch_smoother" in da:
+        errors.append("particle_batch_smoother settings require method: particle_batch_smoother")
+
+
+def _validate_ensemble_stages(da: dict[str, Any], *, errors: list[str]) -> None:
     prior_path = "project.data_assimilation.prior_forcing"
     prior = _mapping(da.get("prior_forcing"), path=prior_path, errors=errors)
     _unknown_keys(prior, _PRIOR_FORCING_KEYS, path=prior_path, errors=errors)
@@ -193,6 +230,9 @@ def _validate_pf_stages(da: dict[str, Any], *, errors: list[str]) -> None:
     _finite_number(prior, "mu_p", path=prior_path, errors=errors)
     for key in ("sigma_t", "sigma_p", "sigma_rh", "sigma_sw"):
         _finite_number(prior, key, path=prior_path, errors=errors, minimum=0.0)
+
+    if da.get("method") == "particle_batch_smoother":
+        return
 
     if "rejuvenation" in da or "random_walk" not in da:
         rejuvenation_path = "project.data_assimilation.rejuvenation"
@@ -366,7 +406,7 @@ def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
             errors=errors,
         )
     raw_events = da.get("assimilation_events")
-    if not isinstance(raw_events, list) or not raw_events:
+    if not isinstance(raw_events, list) or (not raw_events and da.get("method") != "particle_batch_smoother"):
         errors.append("project.data_assimilation.assimilation_events must be a non-empty list")
         return set()
 
@@ -518,7 +558,8 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
         validate_random_walk(da, setup)
     except ValueError as exc:
         errors.append(f"project.data_assimilation.random_walk: {exc}")
-    _validate_pf_stages(da, errors=errors)
+    _validate_method(da, setup, run_mode, errors)
+    _validate_ensemble_stages(da, errors=errors)
     _validate_likelihood(da, variables, errors=errors)
     obs = _mapping(project.get("obs"), path="project.obs", errors=errors)
     _unknown_keys(obs, _OBS_KEYS, path="project.obs", errors=errors)
@@ -548,17 +589,21 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
         )
     _validate_uncertainty(project, variables, setup_dir, errors)
 
-    da_output = _mapping(da.get("output"), path="project.data_assimilation.output", errors=errors)
-    compact_grids = _mapping(da_output.get("grids"), path="project.data_assimilation.output.grids", errors=errors)
-    compact_format = _required(compact_grids, "format", path="project.data_assimilation.output.grids", errors=errors)
-    if compact_format is not None and str(compact_format).strip().lower() != "netcdf":
-        errors.append("project.data_assimilation.output.grids.format must be netcdf")
-    errors.extend(
-        compact_grid_configuration_errors(
-            setup_cfg=setup,
-            project_cfg=project,
+    if da.get("method") == "particle_batch_smoother":
+        if "output" in da:
+            _mapping(da["output"], path="project.data_assimilation.output", errors=errors)
+    else:
+        da_output = _mapping(da.get("output"), path="project.data_assimilation.output", errors=errors)
+        compact_grids = _mapping(da_output.get("grids"), path="project.data_assimilation.output.grids", errors=errors)
+        compact_format = _required(compact_grids, "format", path="project.data_assimilation.output.grids", errors=errors)
+        if compact_format is not None and str(compact_format).strip().lower() != "netcdf":
+            errors.append("project.data_assimilation.output.grids.format must be netcdf")
+        errors.extend(
+            compact_grid_configuration_errors(
+                setup_cfg=setup,
+                project_cfg=project,
+            )
         )
-    )
 
     if errors:
         raise ProjectValidationError(errors)

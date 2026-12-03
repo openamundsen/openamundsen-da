@@ -84,11 +84,12 @@ class RunResult:
     step_dirs: tuple[Path, ...]
     completed_members: int
     skipped_members: int
-    compact_output_path: Path
-    benchmark_manifest_path: Path
+    compact_output_path: Path | None
+    benchmark_manifest_path: Path | None
     render_result: RenderResult
     cleanup_result: CleanupResult
     duration_seconds: float
+    smoother_manifest_path: Path | None = None
 
 
 __all__ = [

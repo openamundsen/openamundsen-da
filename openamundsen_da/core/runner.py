@@ -63,6 +63,7 @@ from openamundsen_da.io.paths import (
     meteo_dir_for_member,
 )
 from openamundsen_da.util.restart_state import restore_terrain_restart, validate_restart_state
+from openamundsen_da.core.forcing_persistence import StationaryForcing
 from openamundsen_da.core.random_walk import ForcingWalk, WalkConfig, regional_seed
 from openamundsen_da.core.terrain_forcing import (
     FORCING_FILENAME,
@@ -262,7 +263,41 @@ def _snow_checkpoints_match(project_dir: Path, recorded: dict[str, str]) -> bool
     return not missing or missing <= completed_retention_paths(project_dir)
 
 
-def _is_successful_run(manifest_path: Path, walk_files: dict[str, Path], project_dir: Path) -> bool:
+def _pbs_trajectory_inventory(results_dir: Path, model) -> list[dict]:
+    """Record the model's grid and point trajectories before derived diagnostics are written."""
+    if model.config.output_data.grids.format == "netcdf":
+        grids = [results_dir / "output_grids.nc"]
+    else:
+        grids = sorted(results_dir.glob("*.tif"))
+    if not grids:
+        raise ValueError(f"No PBS model output grids in {results_dir}")
+    points = []
+    timeseries = model.config.output_data.timeseries
+    if timeseries.format == "csv":
+        points = [results_dir / f"point_{point.name}.csv" for point in model.point_output.points]
+    elif timeseries.format == "netcdf":
+        points = [results_dir / "output_timeseries.nc"]
+    paths = grids + points
+    records = file_inventory(root=results_dir, files=paths)
+    if len(records) != len(paths):
+        raise ValueError(f"Missing PBS model grid or point trajectory in {results_dir}")
+    return records
+
+
+def validate_pbs_trajectories(results_dir: Path, records: list[dict] | None) -> None:
+    """Verify all retained grid and point files against the member's original model output."""
+    if not isinstance(records, list) or not records:
+        raise ValueError(f"Missing PBS trajectory inventory in {results_dir}")
+    if not all(isinstance(row, dict) and isinstance(row.get("path"), str)
+               and Path(row["path"]).name == row["path"] for row in records):
+        raise ValueError(f"Invalid PBS trajectory inventory in {results_dir}")
+    current = file_inventory(root=results_dir, files=[results_dir / row["path"] for row in records])
+    if current != records:
+        raise ValueError(f"PBS member trajectories differ from their recorded hashes in {results_dir}")
+
+
+def _is_successful_run(manifest_path: Path, walk_files: dict[str, Path], project_dir: Path,
+                       *, pbs_results: Path | None = None) -> bool:
     """Require a successful run and an intact forcing checkpoint in walk mode."""
     if not manifest_path.is_file():
         return False
@@ -271,6 +306,8 @@ def _is_successful_run(manifest_path: Path, walk_files: dict[str, Path], project
             data = json.load(f)
         if str(data.get("status", "")).lower() != "success":
             return False
+        if pbs_results is not None:
+            validate_pbs_trajectories(pbs_results, data.get("pbs_trajectories"))
         if walk_files:
             return (
                 data.get("walk_sha256") == {name: sha256_file(path) for name, path in walk_files.items()}
@@ -351,7 +388,8 @@ def run_member(
     log_file = log_dir / MEMBER_LOG_REL[1]
     cfg_yaml = _read_yaml_file(project_yaml)
     da_cfg = cfg_yaml.get(DA_BLOCK, {})
-    walking = member_name != "open_loop" and "random_walk" in da_cfg
+    batch_smoother = da_cfg.get("method") == "particle_batch_smoother"
+    walking = member_name != "open_loop" and ("random_walk" in da_cfg or batch_smoother)
     terminal_path = member_dir / TERMINAL_FORCING_FILENAME
     walk_files = {
         "setup_yaml": setup_yaml,
@@ -364,7 +402,9 @@ def run_member(
     # Step 7: Skip only if a previous run is clearly completed and overwrite is not requested.
     # Rationale: prior_forcing may create empty results/ dirs and manifests start as
     # 'starting'; we only trust status='success' as a signal to skip.
-    if results_dir.exists() and not overwrite and _is_successful_run(manifest_path, walk_files, project_dir):
+    if results_dir.exists() and not overwrite and _is_successful_run(
+        manifest_path, walk_files, project_dir, pbs_results=results_dir if batch_smoother else None,
+    ):
         logger.info(f"[{member_name}] Results already exist -> skipping (use --overwrite to rerun)")
         try:
             existing = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -458,13 +498,17 @@ def run_member(
             units = active_unit_ids(unit_grid) if local else [1]
             rows = read_unit_forcing(member_dir, units)
             timestep = parse_model_timestep(cfg.timestep)
-            origin = pd.Timestamp(cfg_yaml["start_date"])
-            checkpoint = cfg.start_date - timestep if do_restart else origin
-            walk = ForcingWalk(
-                WalkConfig.parse(da_cfg["random_walk"], timestep),
-                regional_seed(da_cfg["prior_forcing"]["random_seed"], da_cfg.get("forcing_region_id")),
-                member_name, origin, checkpoint, np.array([rows[unit] for unit in units]),
-            )
+            seed = regional_seed(da_cfg["prior_forcing"]["random_seed"], da_cfg.get("forcing_region_id"))
+            values = np.array([rows[unit] for unit in units])
+            if batch_smoother:
+                walk = StationaryForcing(da_cfg, seed, member_name, cfg.start_date, timestep, values)
+            else:
+                origin = pd.Timestamp(cfg_yaml["start_date"])
+                checkpoint = cfg.start_date - timestep if do_restart else origin
+                walk = ForcingWalk(
+                    WalkConfig.parse(da_cfg["random_walk"], timestep),
+                    seed, member_name, origin, checkpoint, values,
+                )
         if local:
             model = TerrainForcingModel(cfg)
         elif walk is not None:
@@ -482,10 +526,16 @@ def run_member(
             if state_file is None:
                 raise RuntimeError(f"Warm start required but state pointer missing/invalid under {results_dir.parent}")
             snow_files.append(pointer)
-            if local:
+            if local and not batch_smoother:
                 snow_files.extend(restore_terrain_restart(model, unit_grid, pointer, state_file))
             else:
-                _copy_state_vars_from_init_file(state_file, model)
+                reset_snow = batch_smoother and (
+                    da_cfg.get("particle_batch_smoother", {}).get("snow_at_boundary") == "reset"
+                )
+                if reset_snow:
+                    _copy_state_vars_from_init_file(state_file, model, reset_snow=True)
+                else:
+                    _copy_state_vars_from_init_file(state_file, model)
                 snow_files.append(state_file)
             logger.info(f"[{member_name}] Loaded state from {state_file}")
         logger.info(f"[{member_name}] Running model")
@@ -508,6 +558,9 @@ def run_member(
             manifest["snow_sha256"] = _snow_checkpoint_hashes(project_dir, setup_dir, step_dir, snow_files)
             write_terminal_forcing(member_dir, units, model.date, walk)
             manifest["walk_sha256"] = {name: sha256_file(path) for name, path in walk_files.items()}
+
+        if batch_smoother:
+            manifest["pbs_trajectories"] = _pbs_trajectory_inventory(results_dir, model)
 
         dur = time.time() - start
         manifest.update({
@@ -669,13 +722,15 @@ def _resolve_state_file(results_dir: Path) -> Path | None:
     return None
 
 
-def _copy_state_vars_from_init_file(filename: Path, dst_model) -> None:
+def _copy_state_vars_from_init_file(filename: Path, dst_model, *, reset_snow: bool = False) -> None:
     import gzip
     import pickle
 
     with gzip.open(filename, "rb") as f:
         d = pickle.load(f)
     for category in dst_model.state.categories:
+        if reset_snow and category == "snow":
+            continue  # retain the initialized model's layer-specific snow-free values
         for var_name in dst_model.state[category]._meta.keys():
             try:
                 var_data = d[category][var_name]

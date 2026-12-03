@@ -2,6 +2,11 @@
 
 This folder documents the current regression-testing setup for `openamundsen_da`.
 
+The `tests/unit/test_pbs_*.py` tests cover exact batch weights, annual member
+continuity, forcing persistence and daily summaries in both spatial modes.
+The [Rofental PBS example](../examples/README.md#try-the-particle-batch-smoother)
+exercises the same method through the public project commands.
+
 ## Recommended Workflow
 
 Start a feature branch from its intended target and open a draft PR for fast

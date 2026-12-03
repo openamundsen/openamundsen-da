@@ -581,3 +581,22 @@ def test_station_transfer_preflight_checks_exact_grid_and_accepted_protected_sta
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_pbs_wet_snow_line_uses_prepared_observation_and_source_summary(tmp_path):
+    setup = tmp_path / "alps"
+    project = setup / "projects/winter"
+    step = project / "steps/step_00_init"
+    _write_yaml(setup / "alps.yml", {"timezone": 0, "timestep": "3h", "output_data": {"grids": {"variables": [
+        {"name": "snowdepth_instantaneous"}, {"name": "liquid_water_content_instantaneous"},
+    ]}}})
+    _write_yaml(project / "winter.yml", {
+        "start_date": "2022-10-01", "end_date": "2022-10-04", "data_assimilation": {"method": "particle_batch_smoother"},
+        "obs": {"wetsnow": {"summary_csv": "wet_snow_summary.csv"}},
+    })
+    _write_yaml(step / "step_00.yml", {"start_date": "2022-10-01", "end_date": "2022-10-04"})
+    (setup / "wet_snow_summary.csv").write_text("date,wet_snow_line\n2022-10-03,2400\n")
+    (step / "obs").mkdir()
+    (step / "obs/obs_wet_snow_line_SWS_20221003.csv").write_text("date,wet_snow_line\n2022-10-03,2400\n")
+    event = AssimilationEvent(date(2022, 10, 3), "wet_snow_line", "SWS")
+    validate_assimilation_requirements(setup, project, [step], [event])

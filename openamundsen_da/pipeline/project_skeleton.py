@@ -52,6 +52,8 @@ class ProjectConfig:
     start: datetime
     end: datetime
     assimilation_event_dates: List[datetime]
+    batch: bool = False
+    annual_start: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -122,9 +124,14 @@ def _load_project_config(setup_dir: Path, project_dir: Path) -> tuple[timedelta,
     start = _parse_datetime(str(cfg.get("start_date")))
     end = _parse_datetime(str(cfg.get("end_date")))
 
+    from openamundsen_da.methods.pbs.windows import water_year_start
+
+    da = cfg.get("data_assimilation") or {}
+    batch = da.get("method") == "particle_batch_smoother"
+    annual_start = water_year_start(da.get("particle_batch_smoother", {})) if batch else None
     assim_dates: List[datetime] = []
     events_cfg = project_event_rows(project_dir, cfg) or []
-    if not isinstance(events_cfg, list) or not events_cfg:
+    if not isinstance(events_cfg, list) or (not events_cfg and not batch):
         raise ValueError(f"'data_assimilation.assimilation_events' missing or empty in {project_yaml}")
     for entry in events_cfg:
         if not isinstance(entry, dict):
@@ -139,12 +146,12 @@ def _load_project_config(setup_dir: Path, project_dir: Path) -> tuple[timedelta,
 
     if start >= end:
         raise ValueError(f"Setup start_date {start} must be before end_date {end}")
-    if assim[0] <= start:
+    if assim and assim[0] <= start:
         logger.warning("First assimilation date {} is not after setup start {}", assim[0].date(), start.date())
-    if assim[-1] >= end:
+    if assim and assim[-1] >= end:
         logger.warning("Last assimilation date {} is not before setup end {}", assim[-1].date(), end.date())
 
-    return dt, ProjectConfig(start=start, end=end, assimilation_event_dates=assim)
+    return dt, ProjectConfig(start=start, end=end, assimilation_event_dates=assim, batch=batch, annual_start=annual_start)
 
 
 def _step_dir_name(index: int, label: str) -> str:
@@ -195,6 +202,16 @@ def plan_project_steps(
     """
     dt, project = _load_project_config(setup_dir, project_dir)
 
+    if project.batch:
+        from openamundsen_da.methods.pbs.windows import smoothing_windows
+
+        for event in project.assimilation_event_dates:
+            if not project.start.date() <= event.date() <= project.end.date():
+                raise ValueError(f"Assimilation date {event.date()} is outside the smoothing project")
+        return tuple(
+            ProjectStepPlan(_step_dir_name(i, start.strftime("%Y%m%d")), start, end)
+            for i, (start, end) in enumerate(smoothing_windows(project.start, project.end, dt, project.annual_start))
+        )
     return propagation_windows(dt, project)
 
 

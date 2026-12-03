@@ -324,7 +324,7 @@ def _fraction_footprint(tokens, obs_dir, fallback_dir, spec, eligible, project_d
             if np.any((values < 0) | (values > 1)):
                 raise ValueError(f"Optical snow-cover percentage outside [0,100] in {path}")
             uncertainty = None
-            if with_uncertainty:
+            if with_uncertainty and rows.size:
                 uncertainty = _uncertainty_grid(
                     src, path, project_dir, observable, ingest, band, window, data, lc_cfg,
                 )[valid]

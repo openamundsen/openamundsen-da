@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from openamundsen_da.manifests import load_manifest, sha256_file, write_manifest_atomic
+from openamundsen_da.methods.observation_evidence import align_observation_evidence, support_member_index
 from openamundsen_da.util.keyed_rng import RNG_SCHEME, keyed_rng
 from openamundsen_da.util.stats import effective_sample_size, systematic_resample
 
@@ -48,41 +49,6 @@ def load_terrain_analysis(step_dir: Path) -> pd.DataFrame:
     return pd.read_csv(
         path, dtype={"member_id": str, "source_member_id": str}, float_precision="round_trip",
     )
-
-
-def _ordered_evidence(
-    evidence: pd.DataFrame, unit_ids: Sequence[int], member_ids: Sequence[str],
-) -> pd.DataFrame:
-    if not len(unit_ids) or any(
-        not isinstance(unit, Integral) or isinstance(unit, bool) or unit <= 0 for unit in unit_ids
-    ) or len(set(unit_ids)) != len(unit_ids):
-        raise ValueError("Terrain analysis requires distinct positive integer terrain unit IDs")
-    if not len(member_ids) or any(
-        not isinstance(member, str) or not member for member in member_ids
-    ) or len(set(member_ids)) != len(member_ids):
-        raise ValueError("Terrain analysis requires distinct nonempty member IDs")
-    keys = ["unit_id", "member_id"]
-    missing = {*keys, "accepted", "reason", "log_likelihood"} - set(evidence.columns)
-    if missing:
-        raise ValueError(f"Terrain observation evidence missing columns: {sorted(missing)}")
-    expected = pd.MultiIndex.from_product([sorted(unit_ids), sorted(member_ids)], names=keys)
-    rows = evidence.set_index(keys)
-    if not rows.index.is_unique or len(rows) != len(expected) or not expected.isin(rows.index).all():
-        raise ValueError("Terrain evidence must contain exactly one row for every unit and member")
-    rows = rows.reindex(expected)
-    accepted = rows["accepted"]
-    if not accepted.map(lambda value: isinstance(value, (bool, np.bool_))).all():
-        raise ValueError("Observation acceptance must be a boolean")
-    if rows["reason"].isna().any() or rows["reason"].astype(str).str.strip().eq("").any():
-        raise ValueError("Terrain observation evidence requires a reason for each unit")
-    if (rows.groupby(level="unit_id")[["accepted", "reason"]].nunique() != 1).any().any():
-        raise ValueError("Observation acceptance and reason must be consistent across a unit's members")
-    ll = pd.to_numeric(rows["log_likelihood"], errors="raise").to_numpy(dtype=float)
-    mask = accepted.to_numpy(dtype=bool)
-    if not np.isfinite(ll[mask]).all() or not np.isnan(ll[~mask]).all():
-        raise ValueError("Terrain log likelihood must be finite for accepted evidence and missing otherwise")
-    rows["log_likelihood"] = ll
-    return rows
 
 
 def _assign_parent_ids(draw: np.ndarray) -> np.ndarray:
@@ -173,7 +139,7 @@ def analyze_terrain_event(
     if not event_key or not np.isfinite(ess_threshold) or ess_threshold <= 0:
         raise ValueError("Terrain analysis requires an event key and a positive absolute ESS threshold")
     step_dir = Path(step_dir)
-    rows = _ordered_evidence(evidence, unit_ids, member_ids)
+    rows = align_observation_evidence(evidence, support_member_index(unit_ids, member_ids))
     prior, previous_sha = load_terrain_prior(step_dir, previous_step_dir, rows.index)
     previous_name = Path(previous_step_dir).name if previous_step_dir is not None else None
     if selection_prior_sha256 is not None and selection_prior_sha256 != previous_sha:

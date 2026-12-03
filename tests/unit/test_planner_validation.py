@@ -316,3 +316,27 @@ def test_scheduled_date_locates_obs_when_matched_model_time_is_on_previous_day(p
     assert "20221003" in path.name
     assert observation["date"] == "2022-10-03"
     assert observation["matched_model_time"] == "2022-10-02T18:00:00"
+
+
+def test_pbs_reviewed_station_event_at_project_end_is_assigned_to_the_smoothing_window(project):
+    rows = [{"date": "2022-11-03", "variable": "station_hs", "station_ids": "latschbloder"}]
+    _project_table(project, rows)
+    path = project / f"{project.name}.yml"
+    yaml = YAML()
+    config = yaml.load(path)
+    config["end_date"] = "2022-11-03 00:00:00"
+    config["data_assimilation"]["method"] = "particle_batch_smoother"
+    yaml.dump(config, path)
+    report = validate_schedule(project)
+    assert not report.errors
+    events = load_assimilation_events(project)
+    assert len(events) == 1 and events[0].station_ids == ("latschbloder",)
+    assert events[0].observation_time.date() < events[0].date
+    plans = plan_project_steps(project.parent.parent, project)
+    assert len(plans) == 1 and plans[0].end.date() == events[0].date
+
+    # An explicitly empty reviewed batch has a well-defined equal-prior result.
+    config["data_assimilation"]["assimilation_events"] = []
+    yaml.dump(config, path)
+    assert not validate_schedule(project).errors
+    assert load_assimilation_events(project) == []

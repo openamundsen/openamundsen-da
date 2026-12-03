@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 import numpy as np
 import pandas as pd
@@ -15,8 +15,11 @@ from openamundsen_da.io.paths import find_project_yaml, list_steps_sorted, membe
 from openamundsen_da.manifests import load_manifest, write_manifest_atomic
 from openamundsen_da.util.humidity import perturb_relative_humidity_via_dew_point
 
-if TYPE_CHECKING:
-    from openamundsen_da.core.random_walk import ForcingWalk
+
+class ForcingTrajectory(Protocol):
+    """Corrections for each unit in the persisted parameter order."""
+
+    def at(self, timestamp: pd.Timestamp) -> np.ndarray: ...
 
 
 FORCING_FILENAME = "terrain_forcing.json"
@@ -30,9 +33,9 @@ def active_unit_ids(grid: np.ndarray) -> list[int]:
 
 
 def walk_forcing_files(project_dir: Path) -> list[Path]:
-    """List the durable input and terminal corrections required for every walk particle."""
+    """List the durable initial and terminal corrections of each evolving trajectory."""
     da = _read_yaml_file(find_project_yaml(project_dir)).get("data_assimilation", {})
-    if "random_walk" not in da:
+    if "random_walk" not in da and da.get("method") != "particle_batch_smoother":
         return []
     size = int(da["prior_forcing"]["ensemble_size"])
     return [
@@ -47,8 +50,8 @@ def _unit_records(values):
     return {str(unit): dict(zip(PARAMETERS, row, strict=True)) for unit, row in values.items()}
 
 
-def write_terminal_forcing(member: Path, units: list[int], time: pd.Timestamp, walk: ForcingWalk) -> None:
-    """Publish the corrections at the final model timestamp for the next window."""
+def write_terminal_forcing(member: Path, units: list[int], time: pd.Timestamp, walk: ForcingTrajectory) -> None:
+    """Publish the corrections that this member used at the final model timestamp."""
     rows = dict(zip(units, walk.at(time), strict=True))
     write_manifest_atomic(member / TERMINAL_FORCING_FILENAME, {
         "member": member.name, "time": time.isoformat(), "units": _unit_records(rows),
@@ -98,9 +101,9 @@ def _read_forcing(member, units, filename, *, expected_time=None):
 
 
 class StationWalkModel(OpenAmundsen):
-    """Apply a domain-wide walk to station forcing on the model time grid."""
+    """Apply a member trajectory to station forcing on the model time grid."""
 
-    def __init__(self, config, walk: ForcingWalk):
+    def __init__(self, config, walk: ForcingTrajectory):
         super().__init__(config)
         self._walk = walk
 
@@ -110,7 +113,7 @@ class StationWalkModel(OpenAmundsen):
         stations = super()._read_meteo_data()
         dates = stations.time.to_index()
         if not dates.equals(self.dates):
-            raise ValueError("Random walk requires station forcing at every model timestep")
+            raise ValueError("Member trajectory requires station forcing at every model timestep")
         corrections = np.stack([self._walk.at(date)[0] for date in dates])
         delta_t, precip_factor, delta_td, sw_factor = corrections.T
         temperature = stations.temp.transpose("station", "time").values
@@ -129,7 +132,7 @@ class StationWalkModel(OpenAmundsen):
 class TerrainForcingModel(OpenAmundsen):
     """Apply each particle's local parameters at the openAMUNDSEN 1.2.1 grid hooks."""
 
-    def set_unit_forcing(self, grid: np.ndarray, member_dir: Path, walk: ForcingWalk | None = None) -> None:
+    def set_unit_forcing(self, grid: np.ndarray, member_dir: Path, walk: ForcingTrajectory | None = None) -> None:
         """Connect each ROI cell to its static or evolving unit parameters."""
         roi = self.grid.roi
         if not np.array_equal(grid > 0, roi):

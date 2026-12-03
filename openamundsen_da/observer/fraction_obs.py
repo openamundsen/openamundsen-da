@@ -28,9 +28,7 @@ from openamundsen_da.io.paths import (
     find_project_yaml,
     find_setup_yaml,
     list_steps_sorted as io_list_steps_sorted,
-    read_step_config,
 )
-from openamundsen_da.util.ts import parse_datetime_opt
 from openamundsen_da.util.observation_time import (
     match_observation_to_model_time,
     parse_utc_timestamp,
@@ -334,7 +332,12 @@ def prepare_project_obs_from_summary(
     summary = read_fraction_summary(summary_csv, date_col=summary_date_col)
     events = load_assimilation_events(project_dir)
     steps = list_steps_sorted(project_dir)
-    if len(steps) < 2:
+    from openamundsen_da.methods.daily_aoi_series import step_start_end
+    from openamundsen_da.methods.pbs.windows import window_for_time
+
+    project_cfg = _read_yaml_file(find_project_yaml(project_dir)) or {}
+    batch = (project_cfg.get("data_assimilation") or {}).get("method") == "particle_batch_smoother"
+    if not batch and len(steps) < 2:
         raise FileNotFoundError(f"Not enough steps to derive assimilation dates under {project_dir}")
 
     allowed_vars = {str(v).strip().lower() for v in accepted_event_variables if str(v).strip()}
@@ -343,7 +346,7 @@ def prepare_project_obs_from_summary(
 
     setup_dir = project_dir.parent.parent if project_dir.parent.parent.is_dir() else None
     expected_events = len(steps) - 1
-    if len(events) != expected_events:
+    if not batch and len(events) != expected_events:
         raise ValueError(
             f"{log_prefix}: expected exactly {expected_events} assimilation_events for {len(steps)} steps "
             f"(one event per step except final), found {len(events)}"
@@ -363,28 +366,31 @@ def prepare_project_obs_from_summary(
     written = 0
     skipped_missing = 0
     skipped_existing = 0
-    for i in range(expected_events):
-        step = steps[i]
-        ev = events[i]
+    bounds = {step: step_start_end(step) for step in steps}
+    if not bounds:
+        raise FileNotFoundError(f"No prepared steps under {project_dir}")
+    frequency = openamundsen_util.to_offset(str(timestep))
+    if batch:
+        batch_times = pd.date_range(bounds[steps[0]][0], bounds[steps[-1]][1], freq=frequency)
+    for i, ev in enumerate(events):
         if str(ev.variable).strip().lower() not in allowed_vars:
             continue
-
-        cfg = read_step_config(step) or {}
-        start_dt = parse_datetime_opt(str(cfg.get("start_date")))
-        end_dt = parse_datetime_opt(str(cfg.get("end_date")))
-        if start_dt is None or end_dt is None:
-            raise ValueError(f"{log_prefix}: step {step.name} must define valid start_date and end_date")
-        if not (start_dt.date() <= ev.date <= end_dt.date()):
-            raise ValueError(
-                f"{log_prefix}: assimilation date {ev.date} is outside step {step.name} window "
-                f"({start_dt.date()} .. {end_dt.date()})"
-            )
+        if batch:
+            model_times = batch_times
+        else:
+            step = steps[i]
+            start_dt, end_dt = bounds[step]
+            if not (start_dt.date() <= ev.date <= end_dt.date()):
+                raise ValueError(
+                    f"{log_prefix}: assimilation date {ev.date} is outside step {step.name} window "
+                    f"({start_dt.date()} .. {end_dt.date()})"
+                )
+            model_times = pd.date_range(start_dt, end_dt, freq=frequency)
 
         rows = summary.by_date.get(ev.date)
         if rows is None:
             raise ValueError(
-                f"{log_prefix}: missing summary row for variable {variable} at assimilation date {ev.date} "
-                f"(step {step.name})"
+                f"{log_prefix}: missing summary row for variable {variable} at assimilation date {ev.date}"
             )
 
         row, observation_time, time_source, time_quality = _resolved_summary_row(
@@ -393,11 +399,6 @@ def prepare_project_obs_from_summary(
             variable=variable,
             setup_dir=setup_dir,
             project_dir=project_dir,
-        )
-        model_times = pd.date_range(
-            start=start_dt,
-            end=end_dt,
-            freq=openamundsen_util.to_offset(str(timestep)),
         )
         row = row.copy()
         if observation_time is None:
@@ -424,6 +425,8 @@ def prepare_project_obs_from_summary(
             row["model_time_offset_seconds"] = match.offset_seconds
         # The likelihood opens observations by scheduled date. Its model lookup
         # uses matched_model_time, which can fall on an adjacent local date.
+        if batch:
+            step = window_for_time(bounds, obs_dt)
         event_dt = datetime.combine(ev.date, obs_dt.time())
         row["matched_model_time"] = obs_dt.isoformat()
         row["time_source"] = time_source

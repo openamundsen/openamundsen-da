@@ -517,6 +517,7 @@ def _run_wet_snow_line_assimilation_with_model_values(
     model_values: list[float | None],
     min_model_finite_fraction: float = 1.0,
     ess_threshold_ratio: float | None = None,
+    evidence_only: bool = False,
 ) -> pd.DataFrame:
     with tempfile.TemporaryDirectory() as tmp:
         setup_dir = Path(tmp) / "setup"
@@ -616,8 +617,17 @@ def _run_wet_snow_line_assimilation_with_model_values(
                 aoi=Path(tmp) / "roi.gpkg",
                 landcover_cfg=None,
                 obs_csv=None,
-                product="SWS",
+                product="SWS", evidence_only=evidence_only,
             )
+
+
+def test_batch_wet_snow_line_evidence_uses_operator_acceptance_and_likelihood() -> None:
+    for values, expected in (([2400., None], False), ([2400., 2700.], True)):
+        raw = _run_wet_snow_line_assimilation_with_model_values(model_values=values, evidence_only=True)
+        reference = _run_wet_snow_line_assimilation_with_model_values(model_values=values)
+        assert not {"weight", "log_weight", "ess"}.intersection(raw.columns)
+        assert raw.accepted.eq(expected).all()
+        np.testing.assert_array_equal(raw.log_likelihood, reference.log_weight.where(~reference.model_gate_triggered))
 
 
 def test_assimilate_wet_snow_line_default_requires_all_members_finite() -> None:

@@ -11,9 +11,10 @@ Design
 - Dates: inclusive [start_date..end_date] read from the step YAML
 - Params: read from project YAML under data_assimilation.prior_forcing
 - Perturbations: additive temperature and humidity-state offsets plus
-  multiplicative precipitation and shortwave factors, constant per member
-  across stations and time. Semi-distributed projects store the same initial
-  draw for all terrain units and apply it to the interpolated model fields.
+  multiplicative precipitation and shortwave factors. The PF and PBS
+  initialize from the same prior. Evolving forcings apply their corrections
+  at model time. Semi-distributed projects start all units of a member with
+  the same draw and apply corrections to interpolated model fields.
 - Schema: first column must be datetime (name is flexible); 'temp', 'precip',
   'rel_hum', and 'sw_in' are optional per station file
 - Precip negatives: if 'precip' exists and contains negatives, abort
@@ -54,6 +55,7 @@ from openamundsen_da.core.constants import (
     LOGURU_FORMAT,
 )
 from openamundsen_da.terrain_units import read_terrain_unit_grid, terrain_unit_paths
+from openamundsen_da.core.forcing_persistence import validate_pbs_forcing
 from openamundsen_da.core.random_walk import regional_seed
 from openamundsen_da.core.terrain_forcing import FORCING_FILENAME, active_unit_ids, write_unit_forcing
 from openamundsen_da.util.stats import (
@@ -105,10 +107,19 @@ class PriorParams:
     semi_distributed: bool = False
     random_walk: bool = False
     region_id: str | None = None
+    batch_smoother: bool = False
 
     @property
     def forcing_seed(self) -> int:
-        return regional_seed(self.random_seed, self.region_id) if self.random_walk else self.random_seed
+        if self.random_walk or self.batch_smoother:
+            return regional_seed(self.random_seed, self.region_id)
+        return self.random_seed
+
+    def event_key(self, step_dir: Path, start: pd.Timestamp) -> str:
+        """Pair initial draws with the PF and use dated independent streams for later winters."""
+        if self.batch_smoother and not step_dir.name.startswith("step_00"):
+            return start.isoformat()
+        return step_dir.name
 
 
 PRIOR_FORCING_MANIFEST = "prior_forcing_manifest.json"
@@ -118,7 +129,11 @@ def _read_prior_params(project_dir: Path) -> PriorParams:
     """Load prior configuration from project YAML > data_assimilation.prior_forcing."""
     project_yaml = find_project_yaml(project_dir)
     cfg = _read_yaml_file(project_yaml) or {}
-    da = (cfg.get(DA_BLOCK) or {}).get(DA_PRIOR_BLOCK) or {}
+    assimilation = cfg.get(DA_BLOCK) or {}
+    da = assimilation.get(DA_PRIOR_BLOCK) or {}
+    batch_smoother = assimilation.get("method") == "particle_batch_smoother"
+    if batch_smoother:
+        validate_pbs_forcing(assimilation)
     _reject_removed_humidity_method_option(da, f"{DA_BLOCK}.{DA_PRIOR_BLOCK}")
     try:
         seed = int(da[DA_RANDOM_SEED])
@@ -135,6 +150,7 @@ def _read_prior_params(project_dir: Path) -> PriorParams:
             semi_distributed=(cfg[DA_BLOCK].get("spatial_mode") == "semi_distributed"),
             random_walk="random_walk" in cfg[DA_BLOCK],
             region_id=cfg[DA_BLOCK].get("forcing_region_id"),
+            batch_smoother=batch_smoother,
         )
     except KeyError as e:
         missing = str(e).strip("'")
@@ -198,7 +214,7 @@ def _write_info(
     start: pd.Timestamp,
     end: pd.Timestamp,
     input_dir: Path,
-    random_walk: bool = False,
+    evolving: bool = False,
 ) -> None:
     """Write a compact INFO.txt summarizing the member perturbations and context."""
     info = member_root / "INFO.txt"
@@ -206,7 +222,7 @@ def _write_info(
         f"Member: {name}",
         f"Random seed: {seed}",
         "",
-        "Initial forcing corrections:" if random_walk else "Perturbations (constant per member):",
+        "Initial forcing corrections:" if evolving else "Perturbations (constant per member):",
         f"  delta_T (additive): {delta_t:+.3f}",
         f"  precip factor f_p:  {f_p:.3f}",
         f"  delta_Td (dew point additive): {delta_rh:+.3f}",
@@ -242,7 +258,7 @@ def _build_member(
     random_seed: int,
     input_meteo_dir: Path,
     units: list[int] | None = None,
-    random_walk: bool = False,
+    evolving: bool = False,
 ) -> None:
     """Prepare station inputs and record the forcing corrections for one member."""
     meteo_dir, _ = _make_member_dirs(member_root)
@@ -268,7 +284,7 @@ def _build_member(
         start=start,
         end=end,
         input_dir=input_meteo_dir,
-        random_walk=random_walk,
+        evolving=evolving,
     )
 
 
@@ -336,8 +352,8 @@ def validate_prior_forcing_manifest(
         "sigma_rh": params.sigma_rh,
         "sigma_sw": params.sigma_sw,
         "rng_scheme": RNG_SCHEME,
-        "event_key": step_dir.name,
-        "event_seed": keyed_seed(params.forcing_seed, "initial_forcing", step_dir.name),
+        "event_key": params.event_key(step_dir, start),
+        "event_seed": keyed_seed(params.forcing_seed, "initial_forcing", params.event_key(step_dir, start)),
         "window_start": start.isoformat(),
         "window_end": end.isoformat(),
     }
@@ -456,13 +472,13 @@ def build_prior_ensemble(
     tasks = []
     perturbations: list[dict[str, object]] = []
     seed = params.forcing_seed
+    event_key = params.event_key(step_dir, start)
     for i in range(1, params.ensemble_size + 1):
         member_name = f"member_{i:03d}"
         member_root = member_dir_for_index(step_dir, i)
         if member_root.exists() and not overwrite:
             logger.info(f"[{member_name}] exists -> skipping (use --overwrite)")
             continue
-        event_key = step_dir.name
         delta_t = sample_delta_t(
             keyed_rng(seed, "initial_forcing", event_key, member_name, "temperature"),
             params.sigma_t,
@@ -512,7 +528,8 @@ def build_prior_ensemble(
             source="prior_forcing_reconciliation",
         ), source="prior_forcing_reused").as_dict()
 
-    units = [1] if params.random_walk else None
+    evolving = params.random_walk or params.batch_smoother
+    units = [1] if evolving else None
     if params.semi_distributed:
         units = active_unit_ids(read_terrain_unit_grid(project_dir))
     workers = pick_max_workers(max_workers, fallback=params.ensemble_size, limit=len(tasks))
@@ -532,7 +549,7 @@ def build_prior_ensemble(
                 random_seed=seed,
                 input_meteo_dir=src_dir,
                 units=units,
-                random_walk=params.random_walk,
+                evolving=evolving,
             )
     else:
         with cf.ProcessPoolExecutor(max_workers=workers) as ex:
@@ -550,7 +567,7 @@ def build_prior_ensemble(
                     seed,
                     src_dir,
                     units,
-                    params.random_walk,
+                    evolving,
                 ): f"member_{i:03d}"
                 for i, member_root, delta_t, f_p, delta_rh, f_sw, src_dir in tasks
             }
@@ -594,8 +611,8 @@ def build_prior_ensemble(
             "sigma_rh": params.sigma_rh,
             "sigma_sw": params.sigma_sw,
             "rng_scheme": RNG_SCHEME,
-            "event_key": step_dir.name,
-            "event_seed": keyed_seed(params.forcing_seed, "initial_forcing", step_dir.name),
+            "event_key": params.event_key(step_dir, start),
+            "event_seed": keyed_seed(params.forcing_seed, "initial_forcing", params.event_key(step_dir, start)),
             "window_start": start.isoformat(),
             "window_end": end.isoformat(),
             "members": perturbations,

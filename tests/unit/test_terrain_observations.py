@@ -127,6 +127,24 @@ def test_conservative_likelihood_on_offset_partial_pixels(tmp_path, observable):
     assert domain["value_model"] == pytest.approx(15000. / 17500.)
     assert domain["sigma"] == pytest.approx((.2 + .75 * .4) / 1.75)
 
+    # Batch smoothing uses the same Gaussian terms and footprint without a dated weight vector.
+    for grid in (None, units):
+        raw = assimilate(**kwargs, unit_grid=grid, evidence_only=True)
+        reference = assimilate(**kwargs, unit_grid=grid)
+        assert not {"weight", "log_weight"}.intersection(raw.columns)
+        np.testing.assert_array_equal(raw.accepted, reference.accepted)
+        pd.testing.assert_series_equal(raw.valid_area_m2, reference.valid_area_m2)
+        np.testing.assert_array_equal(raw.log_likelihood, reference.log_weight.where(reference.accepted))
+
+    empty_scene = "empty.tif"
+    write_raster(tmp_path / "obs" / empty_scene, np.full((1, len(codes)), 205 if optical else 200), source_transform)
+    empty_csv = step / "obs/empty.csv"
+    write_csv(empty_csv, [{"source": empty_scene, value_col: np.nan, "n_valid": 0, "unc_n_valid": 0}])
+    no_support = assimilate(**dict(kwargs, obs_csv=empty_csv), evidence_only=True)
+    assert not no_support.accepted.any()
+    assert no_support.log_likelihood.isna().all()
+    assert set(no_support.reason) == {"no_valid_observed_area"}
+
     # Start with a known unequal prior from an earlier update in unit 3.
     members = ["member_001", "member_002"]
     params = dict(unit_ids=[1, 2, 3], member_ids=members, seed=2)
@@ -220,6 +238,11 @@ def test_local_station_posterior_uses_assigned_floor_and_is_independent(tmp_path
     kwargs = dict(setup_dir=tmp_path, step_dir=step, ensemble="prior", date=now, variable=variable, unit_grid=units)
     both = assimilate_station_for_date(**kwargs)
     separate = assimilate_station_for_date(**kwargs, station_ids=("a",))
+    raw = assimilate_station_for_date(**kwargs, evidence_only=True)
+    assert not {"weight", "log_weight"}.intersection(raw.weights.columns)
+    assert not {"final_weight", "final_log_weight"}.intersection(raw.diagnostics.columns)
+    pd.testing.assert_series_equal(raw.diagnostics.log_likelihood, both.diagnostics.log_likelihood)
+    pd.testing.assert_series_equal(raw.weights.log_likelihood, both.weights.log_likelihood)
     before = both.weights.query("unit_id == 1")
     pd.testing.assert_frame_equal(before, separate.weights.query("unit_id == 1"))
     assert set(both.diagnostics["sigma"]) == {floor}

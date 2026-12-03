@@ -7,9 +7,10 @@ nav_order: 5
 
 # Output data
 
-A project is successful only after ensemble execution, assimilation, compact
-grid export, benchmarking and every configured plot, map and report pass their
-checks. The atomic run manifest is the authoritative completion record.
+The atomic run manifest records completion of member propagation, assimilation
+and the outputs for the configured method. For particle batch smoothing,
+`results/pbs/windows.json` indexes each window's daily grids, terminal weights,
+snow storage and figure report. See the [smoother output table]({{ site.baseurl }}{% link guides/configuration.md %}#particle-batch-smoothing).
 
 ## Run manifest
 
@@ -23,7 +24,7 @@ input inventory cannot resume an existing run.
 
 ## Compact gridded result
 
-Every successful data assimilation project writes:
+Every successful sequential particle-filter project writes:
 
 ```text
 results/grids/da_output_grids.nc

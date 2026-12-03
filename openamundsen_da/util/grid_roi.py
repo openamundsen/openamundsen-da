@@ -27,7 +27,7 @@ from openamundsen_da.util.roi import read_single_roi
 from openamundsen_da.util.roi_grid import SetupGridSpec
 
 
-def _crs_from_netcdf(ds: xr.Dataset) -> CRS | None:
+def crs_from_netcdf(ds: xr.Dataset) -> CRS | None:
     """Return CRS metadata from an openAMUNDSEN-style NetCDF dataset."""
     if "crs" not in ds:
         return None
@@ -77,7 +77,7 @@ def _open_netcdf_slice(gs: GridSlice) -> MemoryFile:
             data.shape[1],
             data.shape[0],
         )
-        crs = _crs_from_netcdf(ds)
+        crs = crs_from_netcdf(ds)
         nodata = da.encoding.get("_FillValue")
 
     profile = {

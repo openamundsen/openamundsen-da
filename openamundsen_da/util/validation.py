@@ -201,7 +201,8 @@ def _validate_station_event_time_support(
     setup_cfg: dict,
     station_cfg: StationAssimilationConfig,
     events: list[AssimilationEvent],
-    steps: list[Path],
+    event_steps: list[Path],
+    batch: bool,
 ) -> list[str]:
     """Return errors when a final station event has no timely active station."""
     metadata = read_station_metadata(station_cfg.metadata_path)
@@ -220,14 +221,17 @@ def _validate_station_event_time_support(
     errors: list[str] = []
 
     station_units: dict[str, int] | None = None
-    for index, event in enumerate(events[: max(0, len(steps) - 1)]):
+    if batch:
+        project_cfg = _read_yaml_file(find_project_yaml(project_dir)) or {}
+        project_clock_time = pd.Timestamp(project_cfg["start_date"]).time()
+    for step, event in zip(event_steps, events):
         if not is_station_variable(event.variable):
             continue
         try:
-            step_cfg = read_step_config(Path(steps[index])) or {}
+            step_cfg = read_step_config(step) or {}
         except Exception as exc:
             errors.append(
-                f"{Path(steps[index]).name}: cannot read step configuration required for station event timing: {exc}"
+                f"{step.name}: cannot read step configuration required for station event timing: {exc}"
             )
             continue
         raw_start = step_cfg.get("start_date")
@@ -235,20 +239,16 @@ def _validate_station_event_time_support(
             step_start = pd.Timestamp(raw_start).to_pydatetime()
         except Exception as exc:
             errors.append(
-                f"{Path(steps[index]).name}: invalid start_date required for station event timing: {raw_start!r} ({exc})"
+                f"{step.name}: invalid start_date required for station event timing: {raw_start!r} ({exc})"
             )
             continue
-        event_time = step_start.replace(
-            year=event.date.year,
-            month=event.date.month,
-            day=event.date.day,
-        )
+        event_time = datetime.combine(event.date, project_clock_time if batch else step_start.time())
         transfer = station_cfg.transfer if event.variable == "station_hs" else None
         if transfer is not None:
             try:
                 _validate_depth_output_time(setup_cfg, step_cfg, step_start, event_time)
             except (KeyError, ValueError, TypeError) as exc:
-                errors.append(f"{Path(steps[index]).name}: {exc}")
+                errors.append(f"{step.name}: {exc}")
                 continue
             if station_units is None:
                 from openamundsen_da.methods.pf.assimilate_station import station_terrain_units
@@ -257,7 +257,8 @@ def _validate_station_event_time_support(
                 station_units = station_terrain_units(setup_dir, project_dir, read_terrain_unit_grid(project_dir))
         spec = station_variable_spec(event.variable)
         timely_ids: list[str] = []
-        event_ids = active_ids & set(event.station_ids) if transfer is not None and event.station_ids else active_ids
+        restrict_stations = (batch or transfer is not None) and bool(event.station_ids)
+        event_ids = active_ids & set(event.station_ids) if restrict_stations else active_ids
         for station_id in sorted(event_ids):
             csv_path = observations.get(station_id)
             if csv_path is None:
@@ -276,15 +277,16 @@ def _validate_station_event_time_support(
                 continue
             except ValueError as exc:
                 errors.append(
-                    f"{Path(steps[index]).name}: ambiguous/invalid {event.variable} time support for "
+                    f"{step.name}: ambiguous/invalid {event.variable} time support for "
                     f"station {station_id} at {event_time}: {exc}"
                 )
                 continue
             timely_ids.append(station_id)
-        if transfer is not None and station_units is not None:
+        if restrict_stations:
             missing = sorted(set(event.station_ids) - set(timely_ids))
             if missing:
                 errors.append(f"Reviewed station IDs unavailable for {event.variable} at {event_time}: {missing}")
+        if transfer is not None and station_units is not None:
             grouped: dict[int, list[str]] = defaultdict(list)
             for station_id in timely_ids:
                 if station_id not in station_units:
@@ -296,9 +298,9 @@ def _validate_station_event_time_support(
                     validate_protected_station_count(transfer, unit_id=unit_id, event_time=event_time, station_ids=local_ids)
                 except ValueError as exc:
                     errors.append(str(exc))
-        if not timely_ids:
+        if not timely_ids and (not batch or event.station_ids):
             errors.append(
-                f"{Path(steps[index]).name}: final assimilation event {event.variable} at "
+                f"{step.name}: final assimilation event {event.variable} at "
                 f"{event_time} has no active station observation within half the "
                 f"{model_clock.timestep} model timestep"
             )
@@ -346,6 +348,10 @@ def validate_assimilation_requirements(
 
     project_cfg = _read_yaml_file(find_project_yaml(project_dir)) or {}
     da_cfg = project_cfg.get("data_assimilation") or {}
+    from openamundsen_da.methods.pbs.windows import window_steps_for_events
+
+    batch = da_cfg.get("method") == "particle_batch_smoother"
+    event_steps = window_steps_for_events(steps, events) if batch else steps[:-1]
     bench_cfg = da_cfg.get("benchmark") or {}
     benchmark_variables = set()
     if isinstance(bench_cfg, dict):
@@ -356,9 +362,9 @@ def validate_assimilation_requirements(
     for variable, filename in (
         ("scf", "scf_summary.csv"),
         ("wet_snow", "wet_snow_summary.csv"),
-        ("wet_snow_line", "wet_snow_line_diagnostics.csv"),
+        ("wet_snow_line", "wet_snow_summary.csv" if batch else "wet_snow_line_diagnostics.csv"),
     ):
-        if variable not in event_variables and variable not in benchmark_variables:
+        if variable not in event_variables and (batch or variable not in benchmark_variables):
             continue
         summary_path = resolve_fraction_summary_path(setup_dir, project_dir, filename)
         if not summary_path.is_file():
@@ -401,16 +407,14 @@ def validate_assimilation_requirements(
                             setup_cfg=proj_cfg,
                             station_cfg=station_cfg,
                             events=events,
-                            steps=steps,
+                            event_steps=event_steps,
+                            batch=batch,
                         )
                     )
         except Exception as exc:
             errors.append(str(exc))
 
-    max_idx = min(len(events), len(steps) - 1)
-    for idx in range(max_idx):
-        ev = events[idx]
-        step_dir = Path(steps[idx])
+    for step_dir, ev in zip(event_steps, events):
 
         if is_station_variable(ev.variable):
             continue

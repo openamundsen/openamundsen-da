@@ -186,7 +186,7 @@ def cli_main(argv: Iterable[str] | None = None, *, configure_logger: bool = True
     else:
         da = _read_yaml_file(project_yaml).get("data_assimilation", {})
     terrain = da.get("spatial_mode") == "semi_distributed"
-    walk = "random_walk" in da
+    walk = "random_walk" in da or da.get("method") == "particle_batch_smoother"
     if terrain or walk:
         from openamundsen_da.methods.viz.plots.terrain_diagnostics import plot_terrain_forcing
 

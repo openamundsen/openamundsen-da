@@ -401,6 +401,7 @@ def assimilate_fraction_for_date(
     obs_candidates: Sequence[Path],
     model_eval: Callable[[Path, Path, datetime, SetupGridSpec], np.ndarray],
     unit_grid: np.ndarray | None = None,
+    evidence_only: bool = False,
     sigma_mode: str = "formula",
     uncertainty_metric: str | None = None,
 ) -> pd.DataFrame:
@@ -422,18 +423,17 @@ def assimilate_fraction_for_date(
                 f"Observation CSV not found for {observable} at {date.date()}: "
                 f"expected one of [{missing}] under {step_dir / OBS_DIR_NAME}"
             )
-    obs = _read_obs(
-        obs_path,
-        value_col,
-        uncertainty_metric=(uncertainty_metric if sigma_mode == "uncertainty_layer" else None),
-    )
-    model_time = _matched_model_time(obs, obs_path=obs_path, fallback=date)
     setup_dir = infer_setup_dir_from_project(project_dir)
     support = load_observation_support_mask(
         setup_dir=setup_dir, project_dir=project_dir, obs_csv=obs_path, observable=observable,
         landcover_cfg=resolve_landcover_mask(setup_dir, project_dir),
         with_uncertainty=sigma_mode == "uncertainty_layer",
     )
+    # A fully cloudy PBS acquisition has no observation or uncertainty value.
+    # Require the configured uncertainty statistics whenever the footprint has evidence.
+    require_uncertainty = sigma_mode == "uncertainty_layer" and (not evidence_only or support.n_valid > 0)
+    obs = _read_obs(obs_path, value_col, uncertainty_metric=uncertainty_metric if require_uncertainty else None)
+    model_time = _matched_model_time(obs, obs_path=obs_path, fallback=date)
     members = list_member_dirs(step_dir / "ensembles", ensemble)
     if not members:
         raise RuntimeError(f"No members found under {step_dir}/ensembles/{ensemble}")
@@ -532,6 +532,9 @@ def assimilate_fraction_for_date(
                 "time_source": obs.get("time_source"), "time_quality": obs.get("time_quality"),
             })
     df = pd.DataFrame(rows)
+    if evidence_only:
+        df = df.drop(columns="log_weight")
+        return df.drop(columns="unit_id") if unit_grid is None else df
     df["weight"] = df.groupby("unit_id")["log_weight"].transform(lambda w: normalize_log_weights(w.to_numpy()))
     if unit_grid is None:
         df = df.drop(columns=["unit_id", "log_likelihood"])
@@ -549,6 +552,7 @@ def assimilate_scf_for_date(
     obs_csv: Optional[Path] = None,
     product: str | None = None,
     unit_grid: np.ndarray | None = None,
+    evidence_only: bool = False,
 ) -> pd.DataFrame:
     """Backward-compatible wrapper: SCF-specific assimilation for one date."""
     project_dir = infer_project_dir(step_dir)
@@ -597,7 +601,7 @@ def assimilate_scf_for_date(
         value_col="scf",
         observable="scf",
         obs_candidates=obs_candidates,
-        model_eval=_model_eval, unit_grid=unit_grid,
+        model_eval=_model_eval, unit_grid=unit_grid, evidence_only=evidence_only,
         sigma_mode=(unc_cfg.sigma_mode if unc_cfg.enabled else "formula"),
         uncertainty_metric=(unc_cfg.aggregate_metric if unc_cfg.sigma_mode == "uncertainty_layer" else None),
     )
@@ -617,6 +621,7 @@ def assimilate_wet_snow_for_date(
     obs_csv: Optional[Path] = None,
     product: str | None = None,
     unit_grid: np.ndarray | None = None,
+    evidence_only: bool = False,
 ) -> pd.DataFrame:
     """Wet-snow assimilation for one date (Sentinel-1 AOI fraction)."""
     project_dir = infer_project_dir(step_dir)
@@ -661,7 +666,7 @@ def assimilate_wet_snow_for_date(
         value_col="wet_snow_fraction",
         observable="wet_snow",
         obs_candidates=obs_candidates,
-        model_eval=_model_eval, unit_grid=unit_grid,
+        model_eval=_model_eval, unit_grid=unit_grid, evidence_only=evidence_only,
         sigma_mode=(unc_cfg.sigma_mode if unc_cfg.enabled else "formula"),
         uncertainty_metric=(unc_cfg.aggregate_metric if unc_cfg.sigma_mode == "uncertainty_layer" else None),
     )
@@ -680,6 +685,7 @@ def assimilate_wet_snow_line_for_date(
     landcover_cfg: LandcoverMaskConfig | None = None,
     obs_csv: Optional[Path] = None,
     product: str | None = None,
+    evidence_only: bool = False,
 ) -> pd.DataFrame:
     """Wet-snow-line assimilation for one date using an elevation-space Gaussian likelihood."""
 
@@ -730,6 +736,9 @@ def assimilate_wet_snow_line_for_date(
         if support_gate_triggered
         else ""
     )
+    if evidence_only and support_info.n_valid == 0:
+        support_gate_triggered = True
+        support_gate_reason = "no_valid_observed_area"
     obs_n_wet = (
         int(obs_row["wet_snow_line_n_wet"])
         if "wet_snow_line_n_wet" in obs_row and not pd.isna(obs_row["wet_snow_line_n_wet"])
@@ -861,12 +870,18 @@ def assimilate_wet_snow_line_for_date(
     if gate_triggered:
         df["sigma"] = float("nan")
         logL = np.zeros(len(df), dtype=float)
-        w = np.full(len(df), 1.0 / float(len(df)), dtype=float)
     else:
         residuals = pd.to_numeric(df["residual"], errors="coerce").to_numpy(dtype=float)
         logL = gaussian_logpdf(residuals, sigma)
         logL[~np.isfinite(logL)] = -1.0e12
-        w = normalize_log_weights(logL)
+    if evidence_only:
+        df["accepted"] = not gate_triggered
+        df["source"] = obs_row.get("source")
+        gate_reasons = (support_gate_reason, wet_information_gate_reason, model_gate_reason)
+        df["reason"] = ";".join(filter(None, gate_reasons)) or "accepted"
+        df["log_likelihood"] = np.nan if gate_triggered else logL
+        return df
+    w = np.full(len(df), 1.0 / len(df)) if gate_triggered else normalize_log_weights(logL)
     df["log_weight"] = logL
     df["weight"] = w
     df["wet_snow_line_model"] = df["value_model"]

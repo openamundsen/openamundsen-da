@@ -118,6 +118,11 @@ class AssimilateStationTests(unittest.TestCase):
                     self.assertEqual(float(diagnostic["obs_time_offset_seconds"]), 0.0)
                     self.assertAlmostEqual(float(diagnostic["sigma_base"]), expected_sigma_base)
                     self.assertAlmostEqual(float(diagnostic["sigma"]), expected_sigma_base * 2.0)
+                    raw = assimilate(
+                        setup_dir=setup_dir, step_dir=step_dir, ensemble="prior",
+                        date=datetime(2024, 2, 1), evidence_only=True,
+                    ).diagnostics.iloc[0]
+                    self.assertEqual(raw["obs_source_times"], "2024-01-31T23:00:00|2024-02-01T01:00:00")
                     interpolation_calls = [
                         call
                         for call in info.call_args_list
@@ -157,6 +162,15 @@ class AssimilateStationTests(unittest.TestCase):
                     ensemble="prior",
                     date=datetime(2024, 2, 1),
                 )
+
+            raw = assimilate_station_hs_for_date(
+                setup_dir=setup_dir, step_dir=step_dir, ensemble="prior", date=datetime(2024, 2, 1),
+                evidence_only=True,
+            )
+            self.assertTrue(raw.diagnostics.empty)
+            self.assertEqual(raw.weights["reason"].tolist(), ["no_active_station"])
+            self.assertTrue(raw.weights["log_likelihood"].isna().all())
+            self.assertFalse(raw.weights["accepted"].any())
 
     def test_station_observation_records_match_offset(self):
         with tempfile.TemporaryDirectory() as tmp:
