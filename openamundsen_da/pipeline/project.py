@@ -1022,6 +1022,12 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
             )
             boundary_outputs = list(terrain_analysis_paths(step_dir))
             wcsv = boundary_outputs[0]
+            if da.get("ensemble_diversity"):
+                from openamundsen_da.methods.pf.terrain_diversity_output import write_terrain_diversity
+
+                boundary_outputs.extend(write_terrain_diversity(
+                    step_dir, analysis, evidence, event_time=assim_dt, variable=ev.variable, unit_grid=unit_grid,
+                ))
             if transfer_diagnostics is not None:
                 selection_csv = assim_dir / station_selection_csv_name(assim_dt)
                 transfer_diagnostics.to_csv(selection_csv, index=False)

@@ -36,6 +36,8 @@ project YAML into a separately named project (matching directory and YAML
 basename) and remove its `station.transfer` block.
 [Station transfer guide](../docs/guides/station-assimilation.md#snow-depth-transfer-between-terrain-units)
 
+The example enables `ensemble_diversity`. Open `steps/*/assim/terrain_diversity_summary.csv` for the number of receiving units and their median spread changes, then inspect individual units in the adjacent `terrain_diversity.csv`.
+
 ## What is inside
 
 ```text

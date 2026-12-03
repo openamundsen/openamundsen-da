@@ -109,6 +109,28 @@ To place the terrain map alongside other project maps, add a panel with
 supports the usual scale bar and station-marker options.
 [Terrain unit configuration]({{ site.baseurl }}{% link guides/configuration.md %}#terrain-units)
 
+### Terrain ensemble diversity
+
+With `data_assimilation.ensemble_diversity: true`, each assimilation step writes
+two additional CSVs under `assim/`. Both include the event date, variable and
+model analysis time. For a satellite observation this is the matched model time.
+
+- `terrain_diversity.csv` contains every unit, its acceptance reason, posterior
+  effective sample size (ESS) before resampling and ESS divided by ensemble size.
+  When the unit resamples, `unique_parents` counts distinct immediate parents
+  among its children and `retained_parent_fraction` divides that count by ensemble
+  size. Both fields are blank when resampling is skipped.
+- For each original member, we average SWE (mm) and snow depth (m) across the
+  full active unit. The prior and posterior spreads are population standard
+  deviations of these member means using the respective weights. Both use the same
+  cells, states and instant. A positive delta means the update increased spread.
+- `terrain_diversity_summary.csv` counts units that assimilated an observation,
+  including transferred station observations, and all active units. Its two medians
+  summarize the signed posterior-minus-prior spread changes over accepted units,
+  giving each unit equal weight and including zero changes. With zero accepted
+  units the medians are blank. Use `station_selection_*.csv` to trace transfer.
+  Compare matched units when acceptance differs between runs.
+
 ## Particle-weight and stochastic provenance
 
 Every step stores `assim/prior_weights.csv` with `member_id`, `log_weight` and

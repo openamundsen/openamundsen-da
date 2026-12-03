@@ -388,3 +388,15 @@ def test_station_transfer_rejects_invalid_controls(override: dict, key: str) -> 
     section = {"selection": "background_correlation", "min_abs_correlation": 0.3, **override}
     with pytest.raises(ValueError, match=key):
         station_transfer_config({"spatial_mode": "semi_distributed", "station": {"transfer": section}})
+
+
+@pytest.mark.parametrize("setting,message", [
+    ("'true'", "must be a boolean"), ("true", "requires semi_distributed mode"),
+    ("true\n  method: particle_batch_smoother", "requires the particle filter"),
+])
+def test_ensemble_diversity_configuration(tmp_path, setting, message):
+    project = _write_valid_project(tmp_path)
+    path = project / "winter.yml"
+    path.write_text(path.read_text().replace("data_assimilation:", f"data_assimilation:\n  ensemble_diversity: {setting}"))
+    with pytest.raises(ProjectValidationError, match=message):
+        load_project_configuration(project)

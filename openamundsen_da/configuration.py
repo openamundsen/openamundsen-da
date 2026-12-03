@@ -34,6 +34,7 @@ _DA_KEYS = {
     "observation_planner",
     "benchmark",
     "forcing_region_id",
+    "ensemble_diversity",
     "h_of_x",
     "landcover_mask",
     "likelihood",
@@ -560,6 +561,20 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
         errors.append(f"project.data_assimilation.random_walk: {exc}")
     _validate_method(da, setup, run_mode, errors)
     _validate_ensemble_stages(da, errors=errors)
+    diversity = da.get("ensemble_diversity", False)
+    if not isinstance(diversity, bool):
+        errors.append("data_assimilation.ensemble_diversity must be a boolean")
+    elif diversity:
+        if da.get("method") == "particle_batch_smoother":
+            errors.append("data_assimilation.ensemble_diversity requires the particle filter")
+        if da.get("spatial_mode") != "semi_distributed":
+            errors.append("data_assimilation.ensemble_diversity requires semi_distributed mode")
+        from openamundsen_da.methods.pf.terrain_state_means import validate_terrain_state_outputs
+
+        try:
+            validate_terrain_state_outputs(grids)
+        except ValueError as exc:
+            errors.append(str(exc))
     _validate_likelihood(da, variables, errors=errors)
     obs = _mapping(project.get("obs"), path="project.obs", errors=errors)
     _unknown_keys(obs, _OBS_KEYS, path="project.obs", errors=errors)
