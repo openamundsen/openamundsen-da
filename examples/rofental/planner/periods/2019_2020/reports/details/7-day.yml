@@ -324,11 +324,13 @@ observations:
       period_start: '2019-10-01'
       period_end: '2020-06-30'
       requested: 40
-      selected: 26
+      selected: 25
       min_spacing_days: 1
       achieved_min_spacing_days: 3
-      reason: no observation passed quality screening | no observations within timing
-        tolerance and active period
+      reason: Update on 2020-06-30 leaves no final propagation step before project
+        end 2020-06-30 21:00:00 (next step starts 2020-07-01 00:00:00) | no observation
+        passed quality screening | no observations within timing tolerance and active
+        period
     targets:
     - target_date: '2019-10-01'
       status: missed
@@ -689,14 +691,10 @@ observations:
       available: 1
       eligible: 0
       withheld: 0
-    - date: '2020-06-30'
-      observation_time: '2020-06-30T10:20:31.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2020_06_30.tif
-      target_date: '2020-06-30'
-      status: selected
-      preferred_date: '2020-06-30'
-      offset_days: 0
-      quality_for_ranking: '1527'
+    - target_date: '2020-06-30'
+      status: missed
+      reason: Update on 2020-06-30 leaves no final propagation step before project
+        end 2020-06-30 21:00:00 (next step starts 2020-07-01 00:00:00)
       available: 1
       eligible: 1
       withheld: 0

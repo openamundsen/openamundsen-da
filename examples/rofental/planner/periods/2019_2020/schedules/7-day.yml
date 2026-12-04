@@ -118,6 +118,3 @@
 - date: '2020-06-02'
   variable: scf
   observation_time: '2020-06-02T10:05:59.024000Z'
-- date: '2020-06-30'
-  variable: scf
-  observation_time: '2020-06-30T10:20:31.024000Z'
