@@ -5,12 +5,16 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+import pytest
+import rasterio
+from rasterio.transform import from_origin
 from ruamel.yaml import YAML
 
 from openamundsen_da.observer.scf_uncertainty import (
     PenaltyRule as ScfPenaltyRule,
     ScfClassMapping,
     ScfUncertaintyConfig,
+    generate_uncertainty_layers,
     _build_uncertainty as build_scf_uncertainty,
     _load_project_config as load_scf_uncertainty_config,
 )
@@ -206,6 +210,38 @@ class UncertaintyPreprocessorConfigTests(unittest.TestCase):
         self.assertAlmostEqual(float(unc[1, 0]), 10.0, places=6)
         self.assertAlmostEqual(float(unc[1, 1]), 10.0, places=6)
         self.assertAlmostEqual(float(unc[1, 2]), 255.0, places=6)
+
+
+@pytest.mark.parametrize("override_base", [False, True], ids=["default-base", "discrete-base-override"])
+def test_generate_scf_uncertainty_preserves_decimal_values_and_exact_class_rules(tmp_path, override_base):
+    project = tmp_path / "projects" / "demo"
+    YAML().dump({"crs": "EPSG:25832"}, tmp_path / "demo.yml")
+    uncertainty = {
+        "u_min": 0, "u_max": 50,
+        "penalties": [{"source": "fsc", "classes": [50], "penalty": 7}],
+    }
+    if override_base:
+        uncertainty["class_mapping"] = {"base_classes": [0, 50, 100]}
+    _write_project_yaml(project, {
+        "obs": {"snowcover": {"dir": "obs", "classes": {
+            "valid": list(range(101)), "cloud": [205], "water": [210], "nodata": [255],
+        }}},
+        "data_assimilation": {"uncertainty": {"scf": uncertainty}},
+    })
+    obs = tmp_path / "obs"
+    obs.mkdir()
+    values = np.array([[0, 50, 100, 25.75, 50.25, 30], [-0.25, 100.25, 205, 205.25, 210, 255]], dtype="float32")
+    with rasterio.open(obs / "scene.tif", "w", driver="GTiff", count=1, dtype=values.dtype,
+                       height=2, width=6, crs="EPSG:25832", transform=from_origin(0, 2, 1, 1), nodata=30) as src:
+        src.write(values, 1)
+
+    generate_uncertainty_layers(setup_dir=tmp_path, project_label=project.name)
+
+    with rasterio.open(obs / "scene_uncertainty.tif") as product:
+        expected = [[0, 57, 0, 255 if override_base else 26, 255 if override_base else 50, 255],
+                    [255, 255, 100, 255, 100, 255]]
+        np.testing.assert_array_equal(product.read(1), expected)
+        assert product.nodata == 255
 
 
 if __name__ == "__main__":

@@ -28,12 +28,13 @@ from openamundsen_da.methods.pf.fraction_support import (
     _fallback_observation_dir_for_project,
     _netcdf_time_variable,
     _netcdf_variable_from_ref,
+    _scf_valid_pixels,
     _source_dataset_ref,
     _source_path_from_token,
 )
 from openamundsen_da.methods.viz.maps.config import DateSelector
 from openamundsen_da.methods.viz.station_meta import load_project_snow_station_table, load_setup_station_table
-from openamundsen_da.observer.class_config import load_observation_classes, load_wetsnow_classes
+from openamundsen_da.observer.class_config import load_wetsnow_classes
 from openamundsen_da.subdomain.manifest import SubdomainManifest
 from openamundsen_da.util.da_events import load_assimilation_events
 from openamundsen_da.util.landcover_mask import resolve_setup_landcover_grid
@@ -640,6 +641,7 @@ def _merge_observation_rasters(
             datasets,
             bounds=merge_bounds,
             nodata=np.nan,
+            dtype="float64",
             method="first",
         )
     arr = np.asarray(mosaic[0], dtype=float)
@@ -662,11 +664,9 @@ def _mask_observation_array(
 ) -> tuple[np.ndarray, np.ndarray]:
     invalid_mask = np.zeros(arr.shape, dtype=bool)
     if observation == "scf":
-        classes = load_observation_classes(project_dir, obs_key="snowcover")
-        invalid_classes = set(classes.get("cloud", [])) | set(classes.get("water", [])) | set(classes.get("nodata", []))
-        if invalid_classes:
-            invalid_mask = np.isin(arr, list(invalid_classes))
-            arr[invalid_mask] = np.nan
+        valid = _scf_valid_pixels(arr, nodata=None, project_dir=project_dir)
+        invalid_mask = ~valid & ~np.isnan(arr)
+        arr[~valid] = np.nan
     else:
         _wet, valid, _exclude = load_wetsnow_classes(project_dir)
         if valid:

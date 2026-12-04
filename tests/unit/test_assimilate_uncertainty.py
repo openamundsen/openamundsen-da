@@ -77,7 +77,7 @@ def _write_two_slice_eurac_scf(path: Path) -> None:
                 np.array(
                     [
                         [[205.0, 205.0], [205.0, 205.0]],
-                        [[100.0, 205.0], [0.0, 255.0]],
+                        [[50.0, 205.0], [25.75, np.nan]],
                     ],
                     dtype=np.float32,
                 ),
@@ -97,7 +97,7 @@ def _write_two_slice_eurac_scf(path: Path) -> None:
     ds["spatial_ref"].attrs["crs_wkt"] = CRS.from_epsg(25832).to_wkt()
     ds["spatial_ref"].attrs["spatial_ref"] = CRS.from_epsg(25832).to_wkt()
     path.parent.mkdir(parents=True, exist_ok=True)
-    ds.to_netcdf(path)
+    ds.to_netcdf(path, encoding={"fsc": {"dtype": "int16", "scale_factor": 0.25, "_FillValue": 50}})
 
 
 class AssimilateUncertaintyTests(unittest.TestCase):
@@ -668,7 +668,7 @@ class AssimilateUncertaintyTests(unittest.TestCase):
                         "snowcover": {
                             "dir": "obs/snowcover",
                             "classes": {
-                                "valid": [0, 100],
+                                "valid": list(range(101)),
                                 "cloud": [205, 255],
                                 "water": [210],
                                 "nodata": [215],
@@ -724,7 +724,7 @@ class AssimilateUncertaintyTests(unittest.TestCase):
                 [
                     {
                         "date": "2024-04-02",
-                        "scf": 0.5,
+                        "scf": (0.5 + 0.2575) / 2,
                         "n_valid": 2,
                         "source": f"{nc_path.name}@2024-04-02T00:00:00Z",
                     }
@@ -741,6 +741,7 @@ class AssimilateUncertaintyTests(unittest.TestCase):
 
             self.assertEqual(support.n_valid, 2)
             self.assertEqual(support.n_eligible, 4)
+            np.testing.assert_allclose(support.footprint.positive_area, [[5000., 0.], [2575., 0.]])
             np.testing.assert_array_equal(
                 support.mask.astype(np.uint8),
                 np.array([[1, 0], [1, 0]], dtype=np.uint8),

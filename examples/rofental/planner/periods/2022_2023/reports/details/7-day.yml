@@ -240,7 +240,7 @@ observations:
       period_start: '2022-10-01'
       period_end: '2023-06-30'
       requested: 39
-      selected: 21
+      selected: 22
       min_spacing_days: 1
       achieved_min_spacing_days: 3
       reason: all eligible observations withheld | no observation passed quality screening
@@ -253,7 +253,7 @@ observations:
       status: selected
       preferred_date: '2022-10-03'
       offset_days: 2
-      quality_for_ranking: '3533'
+      quality_for_ranking: '6566'
       available: 1
       eligible: 1
       withheld: 0
@@ -264,15 +264,20 @@ observations:
       status: selected
       preferred_date: '2022-10-08'
       offset_days: 0
-      quality_for_ranking: '1391'
+      quality_for_ranking: '3237'
       available: 1
       eligible: 1
       withheld: 0
-    - target_date: '2022-10-15'
-      status: missed
-      reason: no observation passed quality screening
+    - date: '2022-10-13'
+      observation_time: '2022-10-13T10:18:59.024000Z'
+      source_id: s2_fsc_rofental_2022_10_13.tif
+      target_date: '2022-10-15'
+      status: selected
+      preferred_date: '2022-10-13'
+      offset_days: -2
+      quality_for_ranking: '833'
       available: 1
-      eligible: 0
+      eligible: 1
       withheld: 0
     - target_date: '2022-10-22'
       status: missed
@@ -280,17 +285,17 @@ observations:
       available: 0
       eligible: 0
       withheld: 0
-    - date: '2022-10-30'
-      observation_time: '2022-10-30T10:10:39.024000Z'
-      source_id: s2_fsc_rofental_2022_10_30.tif
+    - date: '2022-10-28'
+      observation_time: '2022-10-28T10:21:31.024000Z'
+      source_id: s2_fsc_rofental_2022_10_28.tif
       target_date: '2022-10-29'
       status: selected
-      preferred_date: '2022-10-30'
-      offset_days: 1
-      quality_for_ranking: '3159'
+      preferred_date: '2022-10-28'
+      offset_days: -1
+      quality_for_ranking: '6653'
       available: 2
       eligible: 2
-      withheld: 1
+      withheld: 0
     - target_date: '2022-11-05'
       status: missed
       reason: no observations within timing tolerance and active period
@@ -310,9 +315,9 @@ observations:
       status: selected
       preferred_date: '2022-11-19'
       offset_days: 0
-      quality_for_ranking: '3505'
+      quality_for_ranking: '6269'
       available: 2
-      eligible: 1
+      eligible: 2
       withheld: 0
     - date: '2022-11-27'
       observation_time: '2022-11-27T10:23:51.024000Z'
@@ -321,7 +326,7 @@ observations:
       status: selected
       preferred_date: '2022-11-27'
       offset_days: 1
-      quality_for_ranking: '2554'
+      quality_for_ranking: '6653'
       available: 2
       eligible: 2
       withheld: 0
@@ -356,7 +361,7 @@ observations:
       status: selected
       preferred_date: '2023-01-01'
       offset_days: 1
-      quality_for_ranking: '4237'
+      quality_for_ranking: '5608'
       available: 1
       eligible: 1
       withheld: 0
@@ -379,7 +384,7 @@ observations:
       status: selected
       preferred_date: '2023-01-21'
       offset_days: 0
-      quality_for_ranking: '742'
+      quality_for_ranking: '1046'
       available: 1
       eligible: 1
       withheld: 0
@@ -390,7 +395,7 @@ observations:
       status: selected
       preferred_date: '2023-01-28'
       offset_days: 0
-      quality_for_ranking: '3902'
+      quality_for_ranking: '6409'
       available: 2
       eligible: 2
       withheld: 0
@@ -401,18 +406,18 @@ observations:
       status: selected
       preferred_date: '2023-02-05'
       offset_days: 1
-      quality_for_ranking: '5034'
+      quality_for_ranking: '5442'
       available: 1
       eligible: 1
       withheld: 0
-    - date: '2023-02-10'
-      observation_time: '2023-02-10T10:20:49.024000Z'
-      source_id: s2_fsc_rofental_2023_02_10.tif
+    - date: '2023-02-12'
+      observation_time: '2023-02-12T10:11:31.024000Z'
+      source_id: s2_fsc_rofental_2023_02_12.tif
       target_date: '2023-02-11'
       status: selected
-      preferred_date: '2023-02-10'
-      offset_days: -1
-      quality_for_ranking: '3618'
+      preferred_date: '2023-02-12'
+      offset_days: 1
+      quality_for_ranking: '6653'
       available: 2
       eligible: 2
       withheld: 0
@@ -423,7 +428,7 @@ observations:
       status: selected
       preferred_date: '2023-02-20'
       offset_days: 2
-      quality_for_ranking: '4795'
+      quality_for_ranking: '6653'
       available: 1
       eligible: 1
       withheld: 0
@@ -434,7 +439,7 @@ observations:
       status: selected
       preferred_date: '2023-02-25'
       offset_days: 0
-      quality_for_ranking: '2883'
+      quality_for_ranking: '4468'
       available: 1
       eligible: 1
       withheld: 0
@@ -450,14 +455,14 @@ observations:
       available: 1
       eligible: 0
       withheld: 0
-    - date: '2023-03-17'
-      observation_time: '2023-03-17T10:17:41.024000Z'
-      source_id: s2_fsc_rofental_2023_03_17.tif
+    - date: '2023-03-19'
+      observation_time: '2023-03-19T10:06:49.024000Z'
+      source_id: s2_fsc_rofental_2023_03_19.tif
       target_date: '2023-03-18'
       status: selected
-      preferred_date: '2023-03-17'
-      offset_days: -1
-      quality_for_ranking: '4963'
+      preferred_date: '2023-03-19'
+      offset_days: 1
+      quality_for_ranking: '5443'
       available: 2
       eligible: 2
       withheld: 0
@@ -474,7 +479,7 @@ observations:
       status: selected
       preferred_date: '2023-04-03'
       offset_days: 2
-      quality_for_ranking: '2665'
+      quality_for_ranking: '3427'
       available: 2
       eligible: 2
       withheld: 0
@@ -485,7 +490,7 @@ observations:
       status: selected
       preferred_date: '2023-04-06'
       offset_days: -2
-      quality_for_ranking: '2475'
+      quality_for_ranking: '3504'
       available: 1
       eligible: 1
       withheld: 0
@@ -496,7 +501,7 @@ observations:
       status: selected
       preferred_date: '2023-04-16'
       offset_days: 1
-      quality_for_ranking: '691'
+      quality_for_ranking: '786'
       available: 1
       eligible: 1
       withheld: 0
@@ -531,7 +536,7 @@ observations:
       status: selected
       preferred_date: '2023-05-18'
       offset_days: -2
-      quality_for_ranking: '993'
+      quality_for_ranking: '1514'
       available: 1
       eligible: 1
       withheld: 0
@@ -542,16 +547,21 @@ observations:
       status: selected
       preferred_date: '2023-05-26'
       offset_days: -1
-      quality_for_ranking: '3484'
+      quality_for_ranking: '4355'
       available: 1
       eligible: 1
       withheld: 0
-    - target_date: '2023-06-03'
-      status: missed
-      reason: all eligible observations withheld
+    - date: '2023-06-02'
+      observation_time: '2023-06-02T10:06:01.024000Z'
+      source_id: s2_fsc_rofental_2023_06_02.tif
+      target_date: '2023-06-03'
+      status: selected
+      preferred_date: '2023-06-02'
+      offset_days: -1
+      quality_for_ranking: '5680'
       available: 1
       eligible: 1
-      withheld: 1
+      withheld: 0
     - date: '2023-06-12'
       observation_time: '2023-06-12T10:06:01.024000Z'
       source_id: s2_fsc_rofental_2023_06_12.tif
@@ -559,7 +569,7 @@ observations:
       status: selected
       preferred_date: '2023-06-12'
       offset_days: 2
-      quality_for_ranking: '4116'
+      quality_for_ranking: '6540'
       available: 1
       eligible: 1
       withheld: 0
@@ -570,42 +580,29 @@ observations:
       status: selected
       preferred_date: '2023-06-17'
       offset_days: 0
-      quality_for_ranking: '2333'
+      quality_for_ranking: '4480'
       available: 2
       eligible: 2
       withheld: 0
-    - date: '2023-06-25'
-      observation_time: '2023-06-25T10:16:01.025000Z'
-      source_id: s2_fsc_rofental_2023_06_25.tif
-      target_date: '2023-06-24'
-      status: selected
-      preferred_date: '2023-06-25'
-      offset_days: 1
-      quality_for_ranking: '3532'
+    - target_date: '2023-06-24'
+      status: missed
+      reason: all eligible observations withheld
       available: 1
       eligible: 1
-      withheld: 0
+      withheld: 1
     exclusions:
-    - date: '2022-10-13'
-      observation_time: '2022-10-13T10:18:59.024000Z'
-      source_id: s2_fsc_rofental_2022_10_13.tif
-      reason: support_coverage_ratio=0.0808658 fails min_support_coverage_ratio=0.1
-    - date: '2022-10-28'
-      observation_time: '2022-10-28T10:21:31.024000Z'
-      source_id: s2_fsc_rofental_2022_10_28.tif
+    - date: '2022-10-05'
+      observation_time: '2022-10-05T10:09:01.024000Z'
+      source_id: s2_fsc_rofental_2022_10_05.tif
       reason: withheld
-    - date: '2022-11-17'
-      observation_time: '2022-11-17T10:23:11.024000Z'
-      source_id: s2_fsc_rofental_2022_11_17.tif
-      reason: support_coverage_ratio=0.0494514 fails min_support_coverage_ratio=0.1
     - date: '2023-03-09'
       observation_time: '2023-03-09T10:07:49.025000Z'
       source_id: s2_fsc_rofental_2023_03_09.tif
-      reason: support_coverage_ratio=0.0365249 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0398356 fails min_support_coverage_ratio=0.1
     - date: '2023-03-27'
       observation_time: '2023-03-27T10:16:31.024000Z'
       source_id: s2_fsc_rofental_2023_03_27.tif
-      reason: support_coverage_ratio=0.0154817 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0157692 fails min_support_coverage_ratio=0.1
     - date: '2023-04-18'
       observation_time: '2023-04-18T10:05:59.024000Z'
       source_id: s2_fsc_rofental_2023_04_18.tif
@@ -614,14 +611,14 @@ observations:
       observation_time: '2023-05-03T10:10:21.024000Z'
       source_id: s2_fsc_rofental_2023_05_03.tif
       reason: withheld
-    - date: '2023-06-02'
-      observation_time: '2023-06-02T10:06:01.024000Z'
-      source_id: s2_fsc_rofental_2023_06_02.tif
-      reason: withheld
     - date: '2023-06-20'
       observation_time: '2023-06-20T10:15:59.024000Z'
       source_id: s2_fsc_rofental_2023_06_20.tif
-      reason: support_coverage_ratio=0.0610251 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0857566 fails min_support_coverage_ratio=0.1
+    - date: '2023-06-25'
+      observation_time: '2023-06-25T10:16:01.025000Z'
+      source_id: s2_fsc_rofental_2023_06_25.tif
+      reason: withheld
   station_hs:
     settings:
       reschedule: true

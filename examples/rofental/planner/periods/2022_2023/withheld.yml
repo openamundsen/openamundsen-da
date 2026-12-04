@@ -1,9 +1,9 @@
 - variable: scf
-  date: '2022-10-28'
-  observation_time: '2022-10-28T10:21:31.024000Z'
-  source_id: s2_fsc_rofental_2022_10_28.tif
+  date: '2022-10-05'
+  observation_time: '2022-10-05T10:09:01.024000Z'
+  source_id: s2_fsc_rofental_2022_10_05.tif
   station_ids: ''
-  quality_for_ranking: '3674'
+  quality_for_ranking: '6653'
   effective_limits: '{"min_support_coverage_ratio": 0.1}'
   strategy: best
 - variable: wet_snow_line
@@ -20,7 +20,7 @@
   observation_time: '2023-04-18T10:05:59.024000Z'
   source_id: s2_fsc_rofental_2023_04_18.tif
   station_ids: ''
-  quality_for_ranking: '5956'
+  quality_for_ranking: '6490'
   effective_limits: '{"min_support_coverage_ratio": 0.1}'
   strategy: best_per_month
 - variable: scf
@@ -28,7 +28,7 @@
   observation_time: '2023-05-03T10:10:21.024000Z'
   source_id: s2_fsc_rofental_2023_05_03.tif
   station_ids: ''
-  quality_for_ranking: '4137'
+  quality_for_ranking: '4965'
   effective_limits: '{"min_support_coverage_ratio": 0.1}'
   strategy: best_per_month
 - variable: wet_snow_line
@@ -41,10 +41,10 @@
     1.0}'
   strategy: spread
 - variable: scf
-  date: '2023-06-02'
-  observation_time: '2023-06-02T10:06:01.024000Z'
-  source_id: s2_fsc_rofental_2023_06_02.tif
+  date: '2023-06-25'
+  observation_time: '2023-06-25T10:16:01.025000Z'
+  source_id: s2_fsc_rofental_2023_06_25.tif
   station_ids: ''
-  quality_for_ranking: '4144'
+  quality_for_ranking: '6653'
   effective_limits: '{"min_support_coverage_ratio": 0.1}'
   strategy: best_per_month

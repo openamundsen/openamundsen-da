@@ -182,7 +182,7 @@ def _write_eurac_observation_netcdf(path: Path) -> None:
     data = np.array(
         [
             [
-                [100.0, 90.0, 50.0, 0.0],
+                [100.0, 90.75, 50.0, 0.0],
                 [100.0, 205.0, 50.0, 0.0],
                 [100.0, 90.0, 255.0, 0.0],
                 [100.0, 90.0, 50.0, 0.0],
@@ -391,7 +391,7 @@ def _build_project_fixture(
             dir: obs/snowcover
             product_tag: SNOWCOVER
             classes:
-              valid: [0, 50, 90, 100]
+              valid: [0, 10, 20, 40, 50, 60, 80, 90, 100]
               cloud: [205]
               water: [210]
               nodata: [255]
@@ -2540,7 +2540,7 @@ def test_load_observation_uncertainty_scene_masks_invalid_observation_pixels(tmp
         setup_dir / "obs" / "snowcover" / "scf_cloud.tif",
         np.array(
             [
-                [20, 205, 40, 50],
+                [20, 205, 40.25, 50],
                 [20, 255, 40, 50],
                 [20, 20, 40, 50],
                 [20, 20, 40, 50],
@@ -2570,6 +2570,7 @@ def test_load_observation_uncertainty_scene_masks_invalid_observation_pixels(tmp
     assert scene.invalid_mask is not None
     assert scene.invalid_mask[0, 1]
     assert scene.invalid_mask[1, 1]
+    assert np.isnan(scene.array[0, 2])  # 40.25 is outside this discrete class list
     assert scene.array[0, 0] == 35.0
 
 
@@ -2577,6 +2578,7 @@ def test_load_observation_scene_reads_eurac_netcdf_uncertainty_variable(tmp_path
     setup_dir, project_dir = _build_project_fixture(tmp_path)
     project_yaml = project_dir / "project_demo.yml"
     cfg = _read_yaml_file(project_yaml)
+    cfg["obs"]["snowcover"]["classes"]["valid"] = list(range(101))
     cfg["data_assimilation"]["uncertainty"] = {
         "scf": {
             "enabled": True,
@@ -2603,6 +2605,7 @@ def test_load_observation_scene_reads_eurac_netcdf_uncertainty_variable(tmp_path
         date=pd.Timestamp("2023-01-03"),
     )
 
+    assert scene.array[0, 1] == 90.75
     assert scene.coverage_fraction == pytest.approx(14.0 / 16.0)
     assert np.isfinite(scene.array).sum() == 14
     assert scene.invalid_mask is not None

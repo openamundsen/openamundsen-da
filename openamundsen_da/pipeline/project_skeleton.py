@@ -41,7 +41,6 @@ from typing import List
 
 from loguru import logger
 
-from openamundsen_da.planner.validation import project_event_rows
 from openamundsen_da.io.paths import find_setup_yaml, find_project_yaml
 from openamundsen_da.util.loguru_utils import configure_cli_logger
 from openamundsen_da.util.yaml_utils import read_yaml_mapping
@@ -125,6 +124,7 @@ def _load_project_config(setup_dir: Path, project_dir: Path) -> tuple[timedelta,
     end = _parse_datetime(str(cfg.get("end_date")))
 
     from openamundsen_da.methods.pbs.windows import water_year_start
+    from openamundsen_da.planner.validation import project_event_rows
 
     da = cfg.get("data_assimilation") or {}
     batch = da.get("method") == "particle_batch_smoother"
@@ -250,6 +250,11 @@ def propagation_windows(dt: timedelta, project: ProjectConfig) -> tuple[ProjectS
             step_end = project.end
 
         if step_end < step_start:
+            if idx == len(assim):
+                raise ValueError(
+                    f"Update on {assim[-1].date()} leaves no final propagation step before project end "
+                    f"{project.end} (next step starts {step_start})"
+                )
             raise ValueError(f"Computed end_date {step_end} is before start_date {step_start} for step {idx}")
 
         if idx == 0:

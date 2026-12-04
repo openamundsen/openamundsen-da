@@ -21,6 +21,7 @@ from openamundsen_da.io.paths import (
     list_member_dirs,
     member_run_manifest_path,
 )
+from openamundsen_da.util.da_observables import weights_glob_pattern
 from openamundsen_da.util.stats import effective_sample_size, logsumexp, normalize_weights
 
 
@@ -28,6 +29,7 @@ PRIOR_WEIGHTS_FILENAME = "prior_weights.csv"
 PRIOR_WEIGHTS_MANIFEST_FILENAME = "prior_weights_manifest.json"
 WEIGHT_LEDGER_SCHEMA_VERSION = 1
 EVENT_WEIGHTS_SCHEMA_VERSION = 1
+OPTICAL_FSC_VALIDITY_VERSION = 1
 
 
 def prior_weight_paths(step_dir: Path) -> tuple[Path, Path]:
@@ -106,6 +108,8 @@ def write_event_weights(
         "input_inventory": inventory,
         "input_inventory_sha256": inventory_digest(inventory),
     }
+    if weights_csv.match(weights_glob_pattern("scf")):
+        manifest["optical_fsc_validity_version"] = OPTICAL_FSC_VALIDITY_VERSION
     return write_manifest_atomic(event_weights_manifest_path(weights_csv), manifest)
 
 
@@ -123,6 +127,12 @@ def load_event_weights(
         raise FileNotFoundError(f"Missing event-weights manifest: {manifest_path}")
     if manifest.get("event_weights_schema_version") != EVENT_WEIGHTS_SCHEMA_VERSION:
         raise ValueError(f"Unsupported event-weights manifest: {manifest_path}")
+    if (weights_csv.match(weights_glob_pattern("scf"))
+            and manifest.get("optical_fsc_validity_version") != OPTICAL_FSC_VALIDITY_VERSION):
+        raise ValueError(
+            f"Incompatible optical FSC validity in {manifest_path}; regenerate SCF observations "
+            "and run a freshly prepared project"
+        )
     if manifest.get("status") != "complete":
         raise ValueError(f"Incomplete event-weights manifest: {manifest_path}")
     if not weights_csv.is_file() or manifest.get("weights_sha256") != sha256_file(weights_csv):
