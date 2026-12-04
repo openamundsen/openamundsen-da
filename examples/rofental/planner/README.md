@@ -6,10 +6,12 @@ Each winter has one `inventory.csv` and one `withheld.yml` shared by all three s
 
 | Winter | Monthly report | 14-day report | 7-day report | Withheld optical / radar |
 | --- | ---: | ---: | ---: | ---: |
-| [2019/20](periods/2019_2020/timeline.png) | [14 updates](periods/2019_2020/reports/monthly.pdf) | [23 updates](periods/2019_2020/reports/14-day.pdf) | [43 updates](periods/2019_2020/reports/7-day.pdf) | 4 / 2 |
-| [2020/21](periods/2020_2021/timeline.png) | [14 updates](periods/2020_2021/reports/monthly.pdf) | [25 updates](periods/2020_2021/reports/14-day.pdf) | [47 updates](periods/2020_2021/reports/7-day.pdf) | 4 / 2 |
-| [2021/22](periods/2021_2022/timeline.png) | [15 updates](periods/2021_2022/reports/monthly.pdf) | [24 updates](periods/2021_2022/reports/14-day.pdf) | [45 updates](periods/2021_2022/reports/7-day.pdf) | 4 / 1 |
-| [2022/23](periods/2022_2023/timeline.png) | [14 updates](periods/2022_2023/reports/monthly.pdf) | [26 updates](periods/2022_2023/reports/14-day.pdf) | [42 updates](periods/2022_2023/reports/7-day.pdf) | 4 / 2 |
+| [2019/20](periods/2019_2020/timeline.png) | [14 updates](periods/2019_2020/reports/monthly.pdf) | [24 updates](periods/2019_2020/reports/14-day.pdf) | [47 updates](periods/2019_2020/reports/7-day.pdf) | 4 / 2 |
+| [2020/21](periods/2020_2021/timeline.png) | [14 updates](periods/2020_2021/reports/monthly.pdf) | [28 updates](periods/2020_2021/reports/14-day.pdf) | [50 updates](periods/2020_2021/reports/7-day.pdf) | 4 / 2 |
+| [2021/22](periods/2021_2022/timeline.png) | [15 updates](periods/2021_2022/reports/monthly.pdf) | [24 updates](periods/2021_2022/reports/14-day.pdf) | [48 updates](periods/2021_2022/reports/7-day.pdf) | 4 / 1 |
+| [2022/23](periods/2022_2023/timeline.png) | [14 updates](periods/2022_2023/reports/monthly.pdf) | [25 updates](periods/2022_2023/reports/14-day.pdf) | [43 updates](periods/2022_2023/reports/7-day.pdf) | 4 / 2 |
+
+The 2019/20 weekly schedule includes an optical update on June 30, the last simulation day. With the original project end at 21:00, validation flags the missing model step after this update. The other eleven schedules pass source validation with their original project dates.
 
 From this directory, regenerate the 2022/23 weekly schedule in a working copy. The first two commands replace the existing selection and its reports. After editing dated assignments by hand, use the third command to refresh the report.
 

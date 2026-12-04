@@ -4,9 +4,12 @@
 - date: '2022-10-08'
   variable: scf
   observation_time: '2022-10-08T10:19:31.024000Z'
-- date: '2022-10-30'
+- date: '2022-10-13'
   variable: scf
-  observation_time: '2022-10-30T10:10:39.024000Z'
+  observation_time: '2022-10-13T10:18:59.024000Z'
+- date: '2022-10-28'
+  variable: scf
+  observation_time: '2022-10-28T10:21:31.024000Z'
 - date: '2022-11-03'
   variable: station_hs
 - date: '2022-11-08'
@@ -55,9 +58,9 @@
   observation_time: '2023-02-05T10:22:21.024000Z'
 - date: '2023-02-07'
   variable: station_hs
-- date: '2023-02-10'
+- date: '2023-02-12'
   variable: scf
-  observation_time: '2023-02-10T10:20:49.024000Z'
+  observation_time: '2023-02-12T10:11:31.024000Z'
 - date: '2023-02-14'
   variable: station_hs
 - date: '2023-02-20'
@@ -70,9 +73,9 @@
   observation_time: '2023-02-25T10:20:21.024000Z'
 - date: '2023-02-28'
   variable: station_hs
-- date: '2023-03-17'
+- date: '2023-03-19'
   variable: scf
-  observation_time: '2023-03-17T10:17:41.024000Z'
+  observation_time: '2023-03-19T10:06:49.024000Z'
 - date: '2023-03-24'
   variable: wet_snow_line
   observation_time: '2023-03-24T17:07:12Z'
@@ -97,12 +100,12 @@
 - date: '2023-05-26'
   variable: scf
   observation_time: '2023-05-26T10:16:01.024000Z'
+- date: '2023-06-02'
+  variable: scf
+  observation_time: '2023-06-02T10:06:01.024000Z'
 - date: '2023-06-12'
   variable: scf
   observation_time: '2023-06-12T10:06:01.024000Z'
 - date: '2023-06-17'
   variable: scf
   observation_time: '2023-06-17T10:05:59.024000Z'
-- date: '2023-06-25'
-  variable: scf
-  observation_time: '2023-06-25T10:16:01.025000Z'

@@ -1,8 +1,8 @@
+- date: '2020-10-25'
+  variable: scf
+  observation_time: '2020-10-25T10:11:21.024000Z'
 - date: '2020-11-01'
   variable: station_hs
-- date: '2020-11-07'
-  variable: scf
-  observation_time: '2020-11-07T10:22:31.024000Z'
 - date: '2020-11-29'
   variable: scf
   observation_time: '2020-11-29T10:13:59.024000Z'
@@ -33,6 +33,6 @@
 - date: '2021-05-13'
   variable: wet_snow_line
   observation_time: '2021-05-13T05:26:24Z'
-- date: '2021-05-31'
+- date: '2021-05-28'
   variable: scf
-  observation_time: '2021-05-31T10:15:59.024000Z'
+  observation_time: '2021-05-28T10:05:59.024000Z'

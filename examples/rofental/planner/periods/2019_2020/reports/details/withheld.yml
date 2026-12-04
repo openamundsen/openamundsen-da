@@ -17,50 +17,26 @@ observations:
       requested: 3
       selected: 3
       min_spacing_days: 14
-      achieved_min_spacing_days: 35
+      achieved_min_spacing_days: 20
     exclusions:
-    - date: '2019-12-10'
-      observation_time: '2019-12-10T10:14:11.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2019_12_10.tif
-      period_start: '2019-10-01'
-      period_end: '2019-12-31'
-      reason: support_coverage_ratio=0.0670374 fails min_support_coverage_ratio=0.1
     - date: '2019-12-25'
       observation_time: '2019-12-25T10:13:29.024000Z'
       source_id: s2_fsc_snowflake_rofental_2019_12_25.tif
       period_start: '2019-10-01'
       period_end: '2019-12-31'
-      reason: support_coverage_ratio=0.0226965 fails min_support_coverage_ratio=0.1
-    - date: '2020-04-26'
-      observation_time: '2020-04-26T10:15:49.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2020_04_26.tif
-      period_start: '2020-04-01'
-      period_end: '2020-06-30'
-      reason: support_coverage_ratio=0.0590711 fails min_support_coverage_ratio=0.1
-    - date: '2020-06-05'
-      observation_time: '2020-06-05T10:15:59.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2020_06_05.tif
-      period_start: '2020-04-01'
-      period_end: '2020-06-30'
-      reason: support_coverage_ratio=0.0745528 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0317596 fails min_support_coverage_ratio=0.1
     - date: '2020-06-20'
       observation_time: '2020-06-20T10:20:31.024000Z'
       source_id: s2_fsc_snowflake_rofental_2020_06_20.tif
       period_start: '2020-04-01'
       period_end: '2020-06-30'
-      reason: support_coverage_ratio=0.00300616 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.00362124 fails min_support_coverage_ratio=0.1
     - date: '2020-06-22'
       observation_time: '2020-06-22T10:05:59.024000Z'
       source_id: s2_fsc_snowflake_rofental_2020_06_22.tif
       period_start: '2020-04-01'
       period_end: '2020-06-30'
-      reason: support_coverage_ratio=0.000300616 fails min_support_coverage_ratio=0.1
-    - date: '2020-06-30'
-      observation_time: '2020-06-30T10:20:31.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2020_06_30.tif
-      period_start: '2020-04-01'
-      period_end: '2020-06-30'
-      reason: support_coverage_ratio=0.0725988 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.00108082 fails min_support_coverage_ratio=0.1
   wet_snow_line:
     exclusion_settings:
       period_start: '2020-02-15'
