@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.legend_handler import HandlerBase
-from matplotlib.ticker import MultipleLocator
+from matplotlib.ticker import MaxNLocator, MultipleLocator
 
 from openamundsen_da.methods.viz.plots.theme import (
     FIGHEIGHT_OVERVIEW_ROW,
@@ -37,6 +37,7 @@ from openamundsen_da.methods.viz.common import (
 )
 from openamundsen_da.util.da_events import load_assimilation_events
 
+from openamundsen_da.benchmark.render.tables import daily_paired_crps
 from openamundsen_da.benchmark.render.common import ensure_dir, variable_label, variable_style
 
 
@@ -54,7 +55,8 @@ _STREAM_LABELS = {
     "independent": "independent",
 }
 _METRIC_PANEL_LABELS = {
-    "crpss": "CRPSS",
+    "crpss": "CRPSS relative to\nopen loop",
+    "crpss_vs_prior": "CRPSS relative\nto prior",
     "ner": "NER",
     "zskill": "zSkill",
 }
@@ -222,6 +224,11 @@ def build_event_skill_plot_data(event_scores: pd.DataFrame, *, project_dir: Path
     prior = _reduce_daily_means(analysis[analysis["representation"] == "prior"], point_type="prior")
     posterior = _reduce_daily_means(analysis[analysis["representation"] == "posterior"], point_type="posterior")
 
+    if "crpss_vs_prior" in event_scores.columns:
+        keys = ["assimilation_date", "variable", "stream"]
+        daily = daily_paired_crps(analysis)
+        posterior = posterior.merge(daily[[*keys, "crpss_vs_prior"]], on=keys, how="left", validate="one_to_one")
+
     merged = pd.concat([prior, posterior], ignore_index=True)
     if merged.empty:
         return merged
@@ -241,7 +248,7 @@ def build_event_skill_plot_data(event_scores: pd.DataFrame, *, project_dir: Path
 
 
 def _score_plot_metrics(points: pd.DataFrame) -> list[str]:
-    metrics = ["crpss", "ner"]
+    metrics = ["crpss_vs_prior" if "crpss_vs_prior" in points.columns else "crpss", "ner"]
     if "zskill" in points.columns:
         values = pd.to_numeric(points["zskill"], errors="coerce")
         if values.notna().any():
@@ -329,8 +336,10 @@ def _metric_ylim(points: pd.DataFrame, metric: str) -> tuple[float, float]:
 
 
 def score_metric_ylim(points: pd.DataFrame, metric: str) -> tuple[float, float]:
-    if metric == "crpss":
+    if metric in {"crpss", "crpss_vs_prior"}:
         values = pd.to_numeric(points[metric], errors="coerce").to_numpy(dtype=float)
+        if metric == "crpss_vs_prior":
+            values = np.append(values, 0.0)  # Zero marks an update with unchanged CRPS.
         lower, upper, _ = bounded_metric_range(values, policy=CRPSS_AXIS_POLICY)
         return lower, upper
     return _metric_ylim(points, metric)
@@ -375,6 +384,9 @@ def _draw_metric_panel(
             zorder=2,
         )
 
+    points = points.dropna(subset=[metric])
+    if metric == "crpss_vs_prior" and points.empty:
+        ax.text(0.5, 0.5, "Prior-relative skill undefined", transform=ax.transAxes, ha="center")
     for point_type in _POINT_TYPE_ORDER:
         point_rows = points[points["point_type"] == point_type]
         if point_rows.empty:
@@ -411,9 +423,12 @@ def _apply_score_axis(ax, points: pd.DataFrame, metric: str) -> None:
     if np.isclose(lower, upper):
         upper = lower + step
     ax.set_ylim(lower, upper)
-    ax.yaxis.set_major_locator(MultipleLocator(step))
+    if metric == "crpss_vs_prior":
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
+    else:
+        ax.yaxis.set_major_locator(MultipleLocator(step))
+        apply_score_tick_labels(ax)
     apply_fraction_grid(ax, y_step=None)
-    apply_score_tick_labels(ax)
 
 
 def apply_score_tick_labels(ax) -> None:

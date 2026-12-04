@@ -164,7 +164,7 @@ What they show:
 
 - **weights**: how strongly observations favor some particles over others
 - **ESS (effective sample size)**: particle degeneracy indicator
-- **headline benchmark scores**: update-date `CRPSS`, `NER`, and station-only `zSkill` when available
+- **headline benchmark scores** show CRPSS relative to prior on each update date, open-loop-relative NER and station-only zSkill when available
 
 Reference structure snippet (`results/plots/assim`, typical files)
 
@@ -238,12 +238,32 @@ Reference assimilation-date performance scores:
 
 ![Assimilation-date performance scores (Rofental tutorial reference run)]({{ site.baseurl }}/assets/images/tutorial/rofental_2022_2023_es30/performance_scores.png?v=20260729)
 
-_Prior and posterior CRPSS, NER and station-only zSkill for the configured
-assimilation dates. Use the benchmark tables for exact values and provenance._
+_The archived tutorial figure shows prior and posterior scores relative to the
+deterministic open loop. The first panel in a new run shows CRPSS relative to prior._
 
-This is an observation-based update diagnostic. It shows whether the weighted
-posterior improves relative to the prior for the evaluated observations, but it
-does not replace independent holdout validation.
+The continuous ranked probability score (CRPS) measures the discrepancy between
+the forecast distribution and the observation in the variable's units. Lower
+values indicate a better forecast. The benchmark scores each observation using
+the member weights before and after the update. [Hersbach (2000), section 2](https://journals.ametsoc.org/view/journals/wefo/15/5/1520-0434_2000_015_0559_dotcrp_2_0_co_2.xml).
+
+Open `results/benchmark/tables/update_summary.csv` for one row per update
+date, variable and observation stream. For each row, `n_crps_pairs` is the
+number of eligible observations with both scores. The table gives their mean
+`prior_crps` and `posterior_crps`. **CRPSS relative to prior** is
+`crpss_vs_prior = 1 − posterior_crps / prior_crps`. A value of 0.25 means
+the update reduced mean CRPS by 25%. A negative value means it increased.
+When the mean prior CRPS is zero, both raw scores remain available and the
+skill cell is empty. Cases with zero prior CRPS still contribute to both means.
+
+The `prior_rmse`, `posterior_rmse`, `prior_mean_error` and
+`posterior_mean_error` columns describe errors of the weighted ensemble mean.
+Positive mean error indicates overprediction. For a summary pooled across all
+update dates, use the `update_` columns in
+`results/benchmark/tables/project_summary.csv`. Both tables distinguish
+`assimilation_fit`, `semi_independent` and `independent` observations.
+The existing `crpss` fields in the score files and `prior_crpss` and
+`posterior_crpss` in the update table retain the deterministic open-loop
+reference. Older files lack the matched prior-relative score.
 
 Reference setup weights overview:
 

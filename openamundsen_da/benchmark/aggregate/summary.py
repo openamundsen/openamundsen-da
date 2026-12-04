@@ -120,7 +120,7 @@ def enrich_case_scores(
         return case_scores.copy()
 
     out = case_scores.copy()
-    baseline_cols = ["score_set", "variable", "stream", "timestamp", "obs_id"]
+    baseline_cols = ["score_set", "variable", "stream", "step_name", "timestamp", "obs_id"]
     baseline = out[out["representation"] == "open_loop"][
         baseline_cols + ["error", "abs_error", "sq_error", "crps"]
     ].rename(
@@ -202,6 +202,7 @@ def _aggregate_group_rows(group: pd.DataFrame) -> pd.Series:
     non_sigma_spread = pd.to_numeric(non_sigma_group["spread"], errors="coerce").to_numpy(dtype=float)
     row = {
         "n_cases": int(len(group)),
+        "n_rmse": int(np.isfinite(non_sigma_sq_errors).sum()),
         "rmse": float(np.sqrt(np.nanmean(non_sigma_sq_errors))) if len(non_sigma_sq_errors) else np.nan,
         "z_rmse": float(np.sqrt(_finite_mean(z_sq_errors))) if len(z_sq_errors) else np.nan,
         "mae": float(np.nanmean(abs_errors)) if len(abs_errors) else np.nan,
@@ -210,6 +211,16 @@ def _aggregate_group_rows(group: pd.DataFrame) -> pd.Series:
         "crps": float(np.nanmean(non_sigma_crps)) if len(non_sigma_crps) else np.nan,
         "spread_mean": float(np.nanmean(non_sigma_spread)) if len(non_sigma_spread) else np.nan,
     }
+    row.update(n_crps_pairs=0, prior_crps_paired=np.nan, posterior_crps_paired=np.nan, crpss_vs_prior=np.nan)
+    if "prior_case_crps" in non_sigma_group:
+        paired = non_sigma_group[["prior_case_crps", "crps"]]
+        paired = paired.loc[np.isfinite(paired).all(axis=1)]
+        if not paired.empty:
+            prior_mean = paired["prior_case_crps"].mean()
+            posterior_mean = paired["crps"].mean()
+            row.update(n_crps_pairs=len(paired), prior_crps_paired=prior_mean, posterior_crps_paired=posterior_mean)
+            if prior_mean > 0:
+                row["crpss_vs_prior"] = 1.0 - posterior_mean / prior_mean
     for nominal in _COVERAGE_LEVELS:
         values = pd.to_numeric(group[f"coverage_{nominal}"], errors="coerce").to_numpy(dtype=float)
         row[f"coverage_{nominal}"] = float(np.nanmean(values)) if len(values) else np.nan
@@ -219,7 +230,8 @@ def _aggregate_group_rows(group: pd.DataFrame) -> pd.Series:
 def aggregate_scores(case_scores: pd.DataFrame, *, group_cols: Sequence[str]) -> pd.DataFrame:
     rep_group_cols = list(group_cols) + ["representation"]
     if case_scores.empty:
-        metrics = ["n_cases", "rmse", "z_rmse", "mae", "bias", "ubrmse", "crps", "spread_mean"]
+        metrics = ["n_cases", "n_rmse", "rmse", "z_rmse", "mae", "bias", "ubrmse", "crps", "spread_mean",
+                   "n_crps_pairs", "prior_crps_paired", "posterior_crps_paired", "crpss_vs_prior"]
         grouped = pd.DataFrame(columns=[*rep_group_cols, *metrics, *(f"coverage_{n}" for n in _COVERAGE_LEVELS)])
     else:
         grouped = (

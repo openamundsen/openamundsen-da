@@ -195,10 +195,17 @@ def ensemble_crps(
         w = normalize_weights(weights)
         if w.size != x.size:
             raise ValueError("Values and weights must have the same length")
-    term_obs = float(np.sum(w * np.abs(x - y)))
-    pairwise = np.abs(x[:, None] - x[None, :])
-    term_ens = 0.5 * float(np.sum((w[:, None] * w[None, :]) * pairwise))
-    return term_obs - term_ens
+    # Integrate the squared empirical CDF error on each interval (Hersbach, Eq. 1).
+    # Accumulate each tail directly to retain small scores for concentrated weights.
+    points = np.append(x, y)
+    order = np.argsort(points)
+    points = points[order]
+    mass = np.append(w, 0.0)[order]
+    left_mass = np.cumsum(mass)[:-1]
+    right_mass = np.cumsum(mass[:0:-1])[::-1]
+    tail = np.where(points[:-1] < y, left_mass, right_mass)
+    return float(np.sum(np.diff(points) * tail**2))
+
 
 
 def midpoint_pit(

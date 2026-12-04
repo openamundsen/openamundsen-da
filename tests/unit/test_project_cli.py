@@ -134,11 +134,12 @@ def test_post_run_plot_tasks_include_setup_weights_overview(tmp_path: Path) -> N
     assert overview_task.kwargs == {}
 
 
-def test_configured_overview_needs_benchmark_scores_detects_score_panels(tmp_path: Path) -> None:
+@pytest.mark.parametrize("panel", ["scores-crpss", "scores-crpss-vs-prior"])
+def test_configured_overview_needs_benchmark_scores_detects_score_panels(tmp_path: Path, panel: str) -> None:
     project_dir = tmp_path / "setup" / "projects" / "project_2022_2023"
     _write_project_yaml(project_dir)
     (project_dir / "plots.yml").write_text(
-        "panels:\n  - panel: fSC\n  - panel: scores-crpss\n",
+        f"panels:\n  - panel: fSC\n  - panel: {panel}\n",
         encoding="utf-8",
     )
 

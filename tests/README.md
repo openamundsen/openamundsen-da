@@ -195,6 +195,7 @@ Validation focuses on:
   - forcing plots, setup result plots, setup ESS timeline, setup weights overview, numbered setup weights continuation pages when present, and assimilation plots
   - benchmark outputs under `results/benchmark/` and the headline skill figure `results/plots/assim/scores/performance_scores.png`
 - project maps under `results/maps/` when `maps.yml` is present
+  - update summaries with paired raw CRPS, pair count and CRPSS relative to prior
   - shipped semi-independent benchmark view for `station_swe`
   - persistent point outputs (`point_*.csv`)
   - compact data assimilation grid output (`results/grids/da_output_grids.nc`) with expected compressed integer storage encodings for DA-owned snow grids
