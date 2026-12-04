@@ -1496,6 +1496,48 @@ def test_plot_result_overview_custom_ess_panel_uses_threshold_and_top_tick_only(
         plt.close = original_close
 
 
+def test_prior_relative_panel_requires_paired_scores_in_legacy_outputs(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Rerun the benchmark to generate paired CRPS"):
+        plot_result_overview(
+            scf_obs=None, scf_model=None, wet_obs=None, wet_model=None, scf_env=None, wet_env=None,
+            output=tmp_path / "overview.png", panel_specs=[PanelSpec(panel="scores-crpss-vs-prior")],
+            score_points=_score_points(), strict_panels=True,
+        )
+
+
+@pytest.mark.parametrize("skill", [-1.25, float("nan")], ids=["negative-skill", "zero-reference"])
+def test_plot_result_overview_prior_relative_panel(tmp_path: Path, monkeypatch, skill: float) -> None:
+    import matplotlib.pyplot as plt
+
+    points = _score_points()
+    points["crpss_vs_prior"] = float("nan")
+    points.loc[(points["point_type"] == "posterior") & (points["variable"] == "scf"), "crpss_vs_prior"] = skill
+    config_path = tmp_path / "plots.yml"
+    config_path.write_text("panels:\n  - panel: scores-crpss-vs-prior\n", encoding="utf-8")
+    original_close = plt.close
+    monkeypatch.setattr(plt, "close", lambda fig=None: None)
+    try:
+        plot_result_overview(
+            scf_obs=None, scf_model=None, wet_obs=None, wet_model=None, scf_env=None, wet_env=None,
+            output=tmp_path / "overview.png", panel_specs=_parse_panel_specs(config_path),
+            score_points=points, strict_panels=True,
+        )
+        ax, = _panel_axes(plt.gcf())
+        assert ax.get_title(loc="left") == "(a) CRPSS relative to prior"
+        if pd.isna(skill):
+            assert ax.get_legend() is None
+            assert not ax.collections
+            assert "Prior-relative skill undefined" in [entry.get_text() for entry in ax.texts]
+        else:
+            assert "prior" not in _axis_legend_labels(ax)
+            assert "fSCA" in _axis_legend_labels(ax)
+            assert "station SWE" not in _axis_legend_labels(ax)
+            assert [float(y) for collection in ax.collections for _, y in collection.get_offsets()] == [skill]
+            assert any(label.get_text().startswith(("−", "-")) for label in ax.get_yticklabels())
+    finally:
+        original_close(plt.gcf())
+
+
 def test_plot_result_overview_supports_custom_crpss_score_panel(tmp_path: Path) -> None:
     import matplotlib.pyplot as plt
 
@@ -1522,7 +1564,7 @@ def test_plot_result_overview_supports_custom_crpss_score_panel(tmp_path: Path) 
 
         axes = _panel_axes(plt.gcf())
         assert len(axes) == 1
-        assert axes[0].get_title(loc="left") == "(a) Continuous ranked probability skill score (CRPSS)"
+        assert axes[0].get_title(loc="left") == "(a) CRPSS relative to open loop"
         assert axes[0].get_ylabel() == "CRPSS"
         assert 0.5 in list(axes[0].get_yticks())
         assert set(label.get_text() for label in axes[0].get_yticklabels() if label.get_text()) <= {"0", "0.5", "1"}
@@ -1730,7 +1772,7 @@ def test_plot_result_overview_supports_both_score_panels_and_single_local_legend
         )
 
         axes = _panel_axes(plt.gcf())
-        assert axes[0].get_title(loc="left") == "(a) Continuous ranked probability skill score (CRPSS)"
+        assert axes[0].get_title(loc="left") == "(a) CRPSS relative to open loop"
         assert axes[1].get_title(loc="left").endswith("NER")
         assert [ax.get_ylabel() for ax in axes] == ["CRPSS", "NER"]
         assert 0.5 in list(axes[0].get_yticks())

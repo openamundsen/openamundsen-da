@@ -67,3 +67,11 @@ class StatsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_crps_preserves_small_positive_score_for_concentrated_weights():
+    from openamundsen_da.util.stats import ensemble_crps
+
+    for outlier in (1.0, -1.0):
+        score = ensemble_crps([0.0, outlier], 0.0, weights=[1.0, 1e-18])
+        np.testing.assert_allclose(score, 1e-36, atol=0)

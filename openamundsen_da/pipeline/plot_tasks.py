@@ -251,7 +251,7 @@ def configured_overview_needs_benchmark_scores(project_dir: Path) -> bool:
             panel = entry.get("panel")
         else:
             continue
-        if str(panel or "").strip().lower() in {"scores-crpss", "scores-ner", "scores-zskill"}:
+        if str(panel or "").strip().lower() in {"scores-crpss", "scores-crpss-vs-prior", "scores-ner", "scores-zskill"}:
             return True
     return False
 

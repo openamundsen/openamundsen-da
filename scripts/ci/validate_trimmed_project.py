@@ -563,8 +563,9 @@ def _check_benchmark_outputs(project_dir: Path) -> None:
         raise ValueError(
             "Benchmark project scores are missing the shipped semi_independent station_swe benchmark view"
         )
-    if update_rows and "stream" not in update_rows[0]:
-        raise ValueError(f"Benchmark update summary is missing the required stream column: {update_summary_path}")
+    required_update_fields = {"stream", "n_crps_pairs", "prior_crps", "posterior_crps", "crpss_vs_prior"}
+    if not update_rows or not required_update_fields.issubset(update_rows[0]):
+        raise ValueError(f"Benchmark update summary is missing paired prior-relative scores: {update_summary_path}")
     for path in stale_csv_paths:
         if path.exists():
             raise ValueError(f"Stale benchmark CSV should not be written anymore: {path}")

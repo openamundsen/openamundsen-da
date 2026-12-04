@@ -19,6 +19,7 @@
 # - station-sd
 # - ess
 # - scores-crpss
+# - scores-crpss-vs-prior
 # - scores-ner
 #
 # Supported keys per panel entry:
@@ -54,7 +55,7 @@ panels:
 
   - panel: ess
 
-  - panel: scores-crpss
+  - panel: scores-crpss-vs-prior
 
 weights:
   station_colors:

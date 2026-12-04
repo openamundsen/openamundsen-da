@@ -14,13 +14,11 @@ from loguru import logger
 
 from openamundsen_da.benchmark.pipeline.core import load_benchmark_config
 from openamundsen_da.methods.viz.plots.benchmark.core import (
-    apply_score_tick_labels,
     build_event_skill_plot_data,
     compute_event_skill_plot_positions,
     draw_score_metric_panel,
     score_legend_handles,
     score_legend_handler_map,
-    score_metric_ylim,
     score_variable_sort_key,
     score_variable_color,
     variable_label,
@@ -146,6 +144,7 @@ _PANEL_ALIASES = {
     "station-swe": "station-swe",
     "ess": "ess",
     "scores-crpss": "scores-crpss",
+    "scores-crpss-vs-prior": "scores-crpss-vs-prior",
     "scores-ner": "scores-ner",
     "scores-zskill": "scores-zskill",
 }
@@ -168,6 +167,7 @@ _PANEL_YLABELS = {
     "station-swe": "SWE [mm]",
     "ess": "ESS",
     "scores-crpss": "CRPSS",
+    "scores-crpss-vs-prior": "CRPSS",
     "scores-ner": "NER",
     "scores-zskill": "zSkill",
 }
@@ -206,7 +206,8 @@ _DEFAULT_TITLES = {
     "roi-swe": "Mean SWE",
     "roi-sd": "Mean snow depth",
     "ess": "Effective sample size",
-    "scores-crpss": "Continuous ranked probability skill score (CRPSS)",
+    "scores-crpss": "CRPSS relative to open loop",
+    "scores-crpss-vs-prior": "CRPSS relative to prior",
     "scores-ner": "NER",
     "scores-zskill": "zSkill",
 }
@@ -465,7 +466,7 @@ def _load_score_points_for_configured_overview(project_dir: Path) -> pd.DataFram
     if not score_path.is_file():
         raise FileNotFoundError(
             f"Missing benchmark event scores for configured score panel(s): {score_path}. "
-            "Run the benchmark stage before requesting scores-crpss, scores-ner, or scores-zskill."
+            "Run the benchmark stage before requesting score panels."
         )
 
     event_scores = pd.read_csv(score_path)
@@ -688,12 +689,14 @@ def _ess_panel_title(spec: PanelSpec, ess_data: EssPanelData | None) -> str:
 
 
 def _is_score_panel(panel: str) -> bool:
-    return panel in {"scores-crpss", "scores-ner", "scores-zskill"}
+    return panel in {"scores-crpss", "scores-crpss-vs-prior", "scores-ner", "scores-zskill"}
 
 
 def _score_metric_for_panel(panel: str) -> str:
     if panel == "scores-crpss":
         return "crpss"
+    if panel == "scores-crpss-vs-prior":
+        return "crpss_vs_prior"
     if panel == "scores-ner":
         return "ner"
     if panel == "scores-zskill":
@@ -709,8 +712,10 @@ def _score_panel_points_for_metric(score_points: pd.DataFrame | None, panel: str
         return pd.DataFrame()
     filtered = score_points.copy()
     filtered[metric] = pd.to_numeric(filtered[metric], errors="coerce")
-    filtered = filtered[filtered[metric].notna()].copy()
-    return filtered
+    if metric == "crpss_vs_prior":
+        # A zero-reference update has a known date but no skill marker.
+        return filtered[filtered["point_type"] == "posterior"]
+    return filtered[filtered[metric].notna()]
 
 
 def _date_bounds_frames(*frames: pd.DataFrame | None) -> tuple[pd.Timestamp, pd.Timestamp] | None:
@@ -1009,7 +1014,7 @@ def _compact_legend_spacer_rows(legend, spacer_indices: tuple[int, ...]) -> None
         texts[index].set_fontsize(spacer_height)
 
 
-def _add_score_panel_legend(ax, variables: list[str]) -> None:
+def _add_score_panel_legend(ax, variables: list[str], *, show_prior: bool = True) -> None:
     if not variables:
         return
     from matplotlib.lines import Line2D
@@ -1033,7 +1038,6 @@ def _add_score_panel_legend(ax, variables: list[str]) -> None:
         )
         for variable in variables
     ]
-    spacer_indices = (len(handles), len(handles) + 3)
     handles.extend(
         [
             Line2D([0], [0], linestyle="none", marker="none", alpha=0.0, label=" "),
@@ -1095,6 +1099,9 @@ def _add_score_panel_legend(ax, variables: list[str]) -> None:
             ),
         ]
     )
+    if not show_prior:
+        handles = [handle for handle in handles if handle.get_label() != "prior"]
+    spacer_indices = tuple(i for i, handle in enumerate(handles) if handle.get_label() == " ")
     legend = ax.legend(
         handles=handles,
         loc="upper left",
@@ -1816,6 +1823,8 @@ def _filter_panel_specs(
             out.append(spec)
             continue
         if strict:
+            if spec.panel == "scores-crpss-vs-prior" and score_points is not None and "crpss_vs_prior" not in score_points:
+                raise ValueError("Rerun the benchmark to generate paired CRPS for the scores-crpss-vs-prior panel")
             station_note = f" ({spec.station_id})" if spec.station_id else ""
             raise ValueError(f"No data available for requested panel {spec.panel}{station_note}")
         logger.debug("Skipping empty result overview panel {}", spec.panel)
@@ -1996,7 +2005,8 @@ def plot_result_overview(
         if _is_score_panel(spec.panel):
             score_metric = _score_metric_for_panel(spec.panel)
             metric_points = _score_panel_points_for_metric(score_points, spec.panel)
-            score_variables = sorted(metric_points["variable"].astype(str).unique(), key=score_variable_sort_key)
+            scored_variables = metric_points.loc[metric_points[score_metric].notna(), "variable"]
+            score_variables = sorted(scored_variables.astype(str).unique(), key=score_variable_sort_key)
             draw_score_metric_panel(
                 ax,
                 points=metric_points,
@@ -2004,11 +2014,9 @@ def plot_result_overview(
                 variables=score_variables,
                 assimilation_events=events,
             )
-            _add_score_panel_legend(ax, score_variables)
+            _add_score_panel_legend(ax, score_variables, show_prior=score_metric != "crpss_vs_prior")
             legend_state.da_event = legend_state.da_event or bool(events)
             ax.set_ylabel("")
-            ax.set_ylim(*score_metric_ylim(metric_points, score_metric))
-            apply_score_tick_labels(ax)
             bounds = _date_bounds_frames(pd.DataFrame({"date": pd.to_datetime(metric_points["assimilation_date"])}))
         elif spec.panel == "fSC":
             scf_obs_points = _finite_value_points(scf_obs, "scf")

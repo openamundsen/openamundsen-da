@@ -1,6 +1,7 @@
 """Benchmark table writers."""
 
 from .core import (
+    daily_paired_crps,
     write_case_tables,
     write_manifest,
     write_score_tables,
@@ -9,6 +10,7 @@ from .core import (
 )
 
 __all__ = [
+    "daily_paired_crps",
     "write_case_tables",
     "write_manifest",
     "write_score_tables",

@@ -93,23 +93,63 @@ def write_score_tables(
     return outputs
 
 
+_DAILY_KEYS = ["assimilation_date", "variable", "stream"]
+_LEGACY_METRICS = ["crpss", "ner", "zskill", "bias"]
+_PAIRED_COLUMNS = {
+    "n_crps_pairs": "n_crps_pairs",
+    "prior_crps_paired": "prior_crps",
+    "posterior_crps_paired": "posterior_crps",
+    "crpss_vs_prior": "crpss_vs_prior",
+}
+
+
+def daily_paired_crps(event_scores: pd.DataFrame) -> pd.DataFrame:
+    """Pool event-level paired CRPS over observations in each update date, variable and stream."""
+    columns = [*_DAILY_KEYS, *_PAIRED_COLUMNS.values()]
+    if event_scores.empty or not _PAIRED_COLUMNS.keys() <= set(event_scores.columns):
+        return pd.DataFrame(columns=columns)
+
+    posterior = event_scores.loc[
+        (event_scores["score_set"] == "analysis") & (event_scores["representation"] == "posterior")
+    ].rename(columns=_PAIRED_COLUMNS).copy()
+    date_column = "date" if "date" in posterior else "timestamp"
+    posterior["assimilation_date"] = pd.to_datetime(posterior[date_column]).dt.normalize()
+    metrics = ["prior_crps", "posterior_crps"]
+    counts = posterior["n_crps_pairs"]
+    posterior[metrics] = posterior[metrics].mul(counts, axis="index")
+    pooled = posterior.groupby(_DAILY_KEYS, dropna=False)[["n_crps_pairs", *metrics]].sum()
+    pooled[metrics] = pooled[metrics].div(pooled["n_crps_pairs"].where(pooled["n_crps_pairs"] > 0), axis="index")
+    pooled["crpss_vs_prior"] = 1.0 - pooled["posterior_crps"] / pooled["prior_crps"].where(pooled["prior_crps"] > 0)
+    return pooled.reset_index().reindex(columns=columns)
+
+
 def _analysis_daily_summary(event_scores: pd.DataFrame) -> pd.DataFrame:
+    keys = [*_DAILY_KEYS, "representation"]
     analysis = event_scores[
         (event_scores["score_set"] == "analysis")
         & (event_scores["representation"].isin(["prior", "posterior"]))
     ].copy()
     if analysis.empty:
-        return pd.DataFrame(
-            columns=["assimilation_date", "variable", "stream", "representation", "crpss", "ner", "zskill", "bias"]
-        )
+        return pd.DataFrame(columns=[*keys, *_LEGACY_METRICS, "rmse", "mean_error"])
     analysis["assimilation_date"] = pd.to_datetime(analysis["date"]).dt.normalize()
-    metric_cols = [col for col in ("crpss", "ner", "zskill", "bias") if col in analysis.columns]
-    return (
-        analysis.groupby(["assimilation_date", "variable", "stream", "representation"], dropna=False, sort=True)[metric_cols]
-        .mean()
-        .reset_index()
-        .reindex(columns=["assimilation_date", "variable", "stream", "representation", "crpss", "ner", "zskill", "bias"])
-    )
+    analysis = analysis.reindex(columns=[*keys, *_LEGACY_METRICS, "rmse", "n_rmse", "n_cases"])
+    # RMSE uses eligible cases after the station uncertainty filter. Mean error uses all cases.
+    analysis["sum_sq_error"] = analysis["rmse"].pow(2) * analysis["n_rmse"]
+    analysis["sum_error"] = analysis["bias"] * analysis["n_cases"]
+    groups = analysis.groupby(keys, dropna=False)
+    summary = groups[_LEGACY_METRICS].mean()
+    totals = groups[["n_rmse", "sum_sq_error", "n_cases", "sum_error"]].sum(min_count=1)
+    summary["rmse"] = np.sqrt(totals["sum_sq_error"] / totals["n_rmse"].where(totals["n_rmse"] > 0))
+    summary["mean_error"] = totals["sum_error"] / totals["n_cases"].where(totals["n_cases"] > 0)
+    return summary.reset_index()
+
+
+def _wide_metrics(rows: pd.DataFrame, keys: list[str], metrics: list[str], prefix: str = "") -> pd.DataFrame:
+    """Give each representation its own metric columns, retaining rows with undefined scores."""
+    values = rows.reindex(columns=[*keys, "representation", *metrics])
+    wide = values.set_index([*keys, "representation"]).unstack("representation")
+    wide.columns = [f"{prefix}{representation}_{metric}" for metric, representation in wide.columns]
+    return wide.reset_index()
 
 
 def build_project_summary_table(
@@ -134,6 +174,12 @@ def build_project_summary_table(
         "update_posterior_zskill",
         "update_prior_bias",
         "update_posterior_bias",
+        "update_n_crps_pairs",
+        "update_prior_crps",
+        "update_posterior_crps",
+        "update_crpss_vs_prior",
+        "update_prior_rmse",
+        "update_posterior_rmse",
     ]
     if project_scores.empty:
         return pd.DataFrame(columns=columns)
@@ -154,35 +200,14 @@ def build_project_summary_table(
     update_metrics = project_scores[
         (project_scores["score_set"] == "analysis")
         & (project_scores["representation"].isin(["prior", "posterior"]))
-    ][["variable", "stream", "representation", "crpss", "ner", "zskill", "bias"]].copy()
-
-    if update_metrics.empty:
-        update_wide = pd.DataFrame(columns=["variable", "stream"])
-    else:
-        update_wide = update_metrics.pivot_table(
-            index=["variable", "stream"],
-            columns="representation",
-            values=["crpss", "ner", "zskill", "bias"],
-            aggfunc="first",
-        ).reset_index()
-        update_wide.columns = [
-            "_".join([str(part) for part in col if str(part) != ""]).strip("_")
-            if isinstance(col, tuple)
-            else str(col)
-            for col in update_wide.columns
-        ]
-        update_wide = update_wide.rename(
-            columns={
-                "crpss_prior": "update_prior_crpss",
-                "crpss_posterior": "update_posterior_crpss",
-                "ner_prior": "update_prior_ner",
-                "ner_posterior": "update_posterior_ner",
-                "zskill_prior": "update_prior_zskill",
-                "zskill_posterior": "update_posterior_zskill",
-                "bias_prior": "update_prior_bias",
-                "bias_posterior": "update_posterior_bias",
-            }
-        )
+    ]
+    keys = ["variable", "stream"]
+    update_wide = _wide_metrics(update_metrics, keys, [*_LEGACY_METRICS, "rmse"], prefix="update_")
+    posterior = update_metrics.loc[update_metrics["representation"] == "posterior"]
+    paired = posterior.reindex(columns=[*keys, *_PAIRED_COLUMNS]).rename(
+        columns={source: f"update_{name}" for source, name in _PAIRED_COLUMNS.items()}
+    )
+    update_wide = update_wide.merge(paired, on=keys, how="left")
 
     daily_updates = _analysis_daily_summary(event_scores)
     if daily_updates.empty:
@@ -219,47 +244,23 @@ def build_update_summary_table(event_scores: pd.DataFrame) -> pd.DataFrame:
         "delta_ner",
         "delta_zskill",
         "delta_abs_bias",
+        *_PAIRED_COLUMNS.values(),
+        "prior_rmse",
+        "posterior_rmse",
+        "prior_mean_error",
+        "posterior_mean_error",
     ]
     daily_updates = _analysis_daily_summary(event_scores)
     if daily_updates.empty:
         return pd.DataFrame(columns=columns)
 
-    wide = daily_updates.pivot_table(
-        index=["assimilation_date", "variable", "stream"],
-        columns="representation",
-        values=["crpss", "ner", "zskill", "bias"],
-        aggfunc="first",
-    ).reset_index()
-    wide.columns = [
-        "_".join([str(part) for part in col if str(part) != ""]).strip("_")
-        if isinstance(col, tuple)
-        else str(col)
-        for col in wide.columns
-    ]
-    wide = wide.rename(
-        columns={
-            "crpss_prior": "prior_crpss",
-            "crpss_posterior": "posterior_crpss",
-            "ner_prior": "prior_ner",
-            "ner_posterior": "posterior_ner",
-            "zskill_prior": "prior_zskill",
-            "zskill_posterior": "posterior_zskill",
-            "bias_prior": "prior_bias",
-            "bias_posterior": "posterior_bias",
-        }
+    metrics = [*_LEGACY_METRICS, "rmse", "mean_error"]
+    wide = _wide_metrics(daily_updates, _DAILY_KEYS, metrics).reindex(
+        columns=[*_DAILY_KEYS, *(f"{rep}_{metric}" for rep in ("prior", "posterior") for metric in metrics)]
     )
-    for column in (
-        "prior_crpss",
-        "posterior_crpss",
-        "prior_ner",
-        "posterior_ner",
-        "prior_zskill",
-        "posterior_zskill",
-        "prior_bias",
-        "posterior_bias",
-    ):
-        if column not in wide.columns:
-            wide[column] = np.nan
+    paired = daily_paired_crps(event_scores)
+    if not paired.empty:
+        wide = wide.merge(paired, on=_DAILY_KEYS, how="left")
     wide["delta_crpss"] = wide["posterior_crpss"] - wide["prior_crpss"]
     wide["delta_ner"] = wide["posterior_ner"] - wide["prior_ner"]
     wide["delta_zskill"] = wide["posterior_zskill"] - wide["prior_zskill"]
@@ -330,16 +331,14 @@ def write_summary_markdown(
         "",
         f"Independent benchmark additions: `{', '.join(independent_variables) if independent_variables else 'none'}`",
         "",
-        "This is an observation-based benchmarking layer focused on DA performance over the open-loop baseline.",
-        "Headline metrics are `CRPSS` and `NER`; station-point rows also carry sigma-aware `zSkill`, while `bias` remains the core support metric.",
-        "Score basis remains ROI-based for `scf` / WSF (`wet_snow`) / WSLA (`wet_snow_line`) and station-point based for `station_hs` / `station_swe`.",
-        "These outputs do not replace future holdout, LOOCV, or OSSE validation.",
+        "Update-date CRPSS compares the posterior with the weighted prior at the same observations. "
+        "Whole-project skill compares the DA-informed ensemble with the deterministic open loop.",
         "",
         "## Core Outputs",
         "",
-        "- `results/plots/assim/scores/performance_scores.png` shows update-date `CRPSS` and `NER` on project assimilation dates, and adds a third `zSkill` panel when station sigma-aware scores are available.",
-        "- `results/benchmark/tables/project_summary.csv` gives the compact whole-project summary.",
-        "- `results/benchmark/tables/update_summary.csv` gives prior/posterior update-date skill.",
+        "- `results/plots/assim/scores/performance_scores.png` shows skill on project assimilation dates.",
+        "- `results/benchmark/tables/project_summary.csv` includes continuous scores and update scores pooled across dates.",
+        "- `results/benchmark/tables/update_summary.csv` gives matched CRPS, prior-relative skill and weighted-mean errors by date, variable and stream.",
         "",
         "## Whole-Project Highlights",
         "",
@@ -352,7 +351,7 @@ def write_summary_markdown(
             lines.append(
                 "- "
                 f"`{row.variable}` (`{row.stream}`): "
-                f"`CRPSS={float(row.whole_project_crpss):.3f}` "
+                f"`CRPSS relative to open loop={float(row.whole_project_crpss):.3f}` "
                 f"`NER={float(row.whole_project_ner):.3f}` "
                 + (
                     f"`zSkill={float(row.whole_project_zskill):.3f}` "
@@ -365,28 +364,25 @@ def write_summary_markdown(
     lines.extend(["", "## Update-Date Highlights", ""])
     if update_summary.empty:
         lines.append("- No assimilation-date benchmark rows were available.")
+    elif "n_crps_pairs" not in update_summary or update_summary["n_crps_pairs"].isna().all():
+        lines.append("Paired update scores are unavailable in these benchmark results.")
     else:
-        best_rows = update_summary.copy()
-        best_rows["sort_key"] = pd.to_numeric(best_rows["delta_crpss"], errors="coerce")
-        best_rows = best_rows.sort_values("sort_key", ascending=False).head(6)
+        lines.extend([
+            "Up to six updates ordered by CRPSS relative to prior. RMSE and mean error describe the weighted ensemble mean.",
+            "",
+            "| Date | Variable | Stream | Pairs | Prior CRPS | Posterior CRPS | CRPSS relative to prior | Prior RMSE | Posterior RMSE | Prior mean error | Posterior mean error |",
+            "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        best_rows = update_summary.sort_values("crpss_vs_prior", ascending=False, kind="stable").head(6)
         for row in best_rows.itertuples(index=False):
-            lines.append(
-                "- "
-                f"`{row.assimilation_date}` `{row.variable}`: "
-                f"`{row.stream}` "
-                f"`prior CRPSS={float(row.prior_crpss):.3f}` -> "
-                f"`posterior CRPSS={float(row.posterior_crpss):.3f}`, "
-                f"`prior NER={float(row.prior_ner):.3f}` -> "
-                f"`posterior NER={float(row.posterior_ner):.3f}`"
-                + (
-                    ", "
-                    f"`prior zSkill={float(row.prior_zskill):.3f}` -> "
-                    f"`posterior zSkill={float(row.posterior_zskill):.3f}`"
-                    if pd.notna(getattr(row, "prior_zskill", np.nan))
-                    and pd.notna(getattr(row, "posterior_zskill", np.nan))
-                    else ""
-                )
-            )
+            metrics = [
+                row.prior_crps, row.posterior_crps, row.crpss_vs_prior,
+                row.prior_rmse, row.posterior_rmse, row.prior_mean_error, row.posterior_mean_error,
+            ]
+            values = [f"{value:.3f}" if pd.notna(value) else "—" for value in metrics]
+            pairs = str(int(row.n_crps_pairs)) if pd.notna(row.n_crps_pairs) else "—"
+            cells = [str(row.assimilation_date), row.variable, row.stream, pairs, *values]
+            lines.append("| " + " | ".join(cells) + " |")
 
     lines.extend(
         [
@@ -396,7 +392,9 @@ def write_summary_markdown(
             "- `assimilation_fit` means the exact variable/date pair was assimilated.",
             "- `semi_independent` means the exact variable/date pair was not assimilated, but a same-variable or sister-station assimilation has already happened by that date.",
             "- `independent` means no same-variable assimilation has happened yet by that date and no active sister-station linkage applies.",
-            "- Positive `CRPSS` and `NER` indicate improvement over `open_loop`.",
+            "- Positive CRPSS relative to prior means the update reduced the mean CRPS of the paired observations. "
+            "Skill is undefined when the mean prior CRPS is zero or no pairs are available.",
+            "- The existing `crpss` and `ner` columns measure improvement over the deterministic open loop.",
             "- Positive `zSkill` indicates improvement in sigma-normalized station residual skill over `open_loop`.",
             "- Positive `delta_abs_bias` means the posterior reduced absolute bias relative to the prior.",
         ]

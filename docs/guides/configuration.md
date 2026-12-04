@@ -285,7 +285,7 @@ Notes:
 - Observation class mappings and product tags are configured under project YAML `obs.*`.
 - `data_assimilation.benchmark` does not enable or disable benchmarking; the sequential PF pipeline always runs it. This block extends the benchmark scope and controls benchmark output location and plot writing. The benchmark presentation itself is fixed and lean: one assimilation-date skill plot plus two compact summary tables.
 - `independent_variables` may currently list only the DA-supported families: `scf`, WSF (`wet_snow`), WSLA (`wet_snow_line`), `station_hs`, `station_swe`.
-- `score_station_sigma_threshold` optionally excludes high-uncertainty station rows from non-sigma-aware benchmark metrics (`CRPSS`, `NER`) while leaving sigma-aware `zSkill` unchanged. The threshold is compared against the resolved station uncertainty percent from `obs/stations/stations_da_metadata.csv`.
+- `score_station_sigma_threshold` optionally excludes high-uncertainty station rows from CRPS, both references for CRPSS, RMSE and NER. Mean error and sigma-aware `zSkill` use all available station cases. The threshold is compared against the resolved station uncertainty percent from `obs/stations/stations_da_metadata.csv`.
 - For the sequential PF, `prior_forcing.random_seed` and `resampling.seed` are required non-negative
   seeds. The default forcing refresh also requires `rejuvenation.seed`. With
   `random_walk`, the prior seed drives both initialization and temporal
