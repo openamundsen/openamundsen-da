@@ -85,6 +85,74 @@ def test_generate_one_schedule_without_evaluation_and_preserve_edits(tmp_path):
     assert selected.read_text() == "# hand edit\n[]\n"
 
 
+@pytest.mark.parametrize(
+    ("method", "include_alternative", "end_hour", "selected_day"),
+    [
+        (None, True, 21, 30),
+        ("particle_batch_smoother", True, 21, 30),
+        ("particle_filter", True, 12, 29),
+        ("particle_filter", False, 21, None),
+        ("particle_filter", True, 9, None),
+    ],
+)
+def test_standalone_generation_at_project_end(tmp_path, method, include_alternative, end_hour, selected_day):
+    rules = tmp_path / "rules.yml"
+    rules.write_text(
+        "defaults: {frequency: 3, tolerance_days: 1, reschedule: false}\n"
+        "observations:\n"
+        "  scf: {priority: 1, ranking: quality, period_start: '2020-06-27', period_end: '2020-06-30'}\n"
+    )
+    inventory = tmp_path / "inventory.csv"
+    candidates = [(27, 8), (28, 1), (30, 10)]
+    if include_alternative:
+        candidates.append((29, 5))
+    write_rows(inventory, [
+        {
+            "date": f"2020-06-{day}",
+            "variable": "scf",
+            "source_id": f"fsc_{day}.tif",
+            "observation_time": f"2020-06-{day}T12:00:00Z",
+            "quality_for_ranking": quality,
+        }
+        for day, quality in candidates
+    ])
+    args = ["planner", "generate", "--schedule", "trial", "--rules", str(rules),
+            "--year", "2020", "--inventory", str(inventory)]
+    output = tmp_path / "selected.yml"
+    if method:
+        setup = tmp_path / "basin"
+        project = setup / "projects" / "trial"
+        project.mkdir(parents=True)
+        (setup / "basin.yml").write_text("timestep: 3h\ntimezone: 0\n")
+        project_yaml = project / "trial.yml"
+        config = (
+            "start_date: '2020-06-01 12:00'\n"
+            f"end_date: '2020-06-30 {end_hour:02}:00'\n"
+            f"data_assimilation:\n  method: {method}\n  assimilation_events: selected.yml\n"
+        )
+        project_yaml.write_text(config)
+        args.extend(["--project-dir", str(project)])
+        output = project / "selected.yml"
+
+    assert main([*args, "--output", str(output)]) == 0
+    if method:
+        assert project_yaml.read_text() == config
+    expected_dates = ["2020-06-27"]
+    if selected_day:
+        expected_dates.append(f"2020-06-{selected_day}")
+    assert [row["date"] for row in read_rows(output)] == expected_dates
+    first, last = read_report_targets(output.with_name("selected.yml.details.yml"))
+    assert first["target_date"] == "2020-06-27"
+    assert last["target_date"] == "2020-06-30"
+    if selected_day:
+        assert last["date"] == expected_dates[-1]
+        assert last["offset_days"] == selected_day - 30
+    else:
+        assert last["status"] == "missed"
+        assert "final propagation step" in last["reason"]
+        assert f"2020-06-30 {end_hour:02}:00" in last["reason"]
+
+
 @pytest.mark.parametrize("suffix", [".yml", ".csv"])
 def test_compact_updates_preserve_acquisition_and_station_selections(tmp_path, suffix):
     period = tmp_path / "periods" / "spring"

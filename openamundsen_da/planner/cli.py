@@ -63,6 +63,7 @@ def _select(args: argparse.Namespace) -> int:
     summary = []
     targets = []
     output = args.output
+    sources = [args.rules, args.inventory, getattr(args, "holdouts", None)]
     if args.planner_action == "holdouts":
         rows = generate_holdouts(inventory, rules, summary=summary, exclusions=exclusions)
         fields = HOLDOUT_FIELDS
@@ -70,7 +71,22 @@ def _select(args: argparse.Namespace) -> int:
         holdouts = (
             read_rows(args.holdouts) if args.holdouts is not None else generate_holdouts(inventory, rules)
         )
-        targets = generate_schedule(inventory, rules, args.schedule, holdouts, exclusions=exclusions)
+        timing = None
+        if args.project_dir is not None:
+            from openamundsen_da.io.paths import find_project_yaml, find_setup_yaml
+            from openamundsen_da.util.yaml_utils import read_yaml_mapping
+
+            from .project_timing import ProjectTiming
+
+            directory = args.project_dir.resolve()
+            project_path = find_project_yaml(directory)
+            setup_path = find_setup_yaml(directory.parent.parent)
+            sources.extend((project_path, setup_path))
+            timing = ProjectTiming.from_config(
+                read_yaml_mapping(project_path, error_cls=ValueError, context="project"),
+                read_yaml_mapping(setup_path, error_cls=ValueError, context="setup"),
+            )
+        targets = generate_schedule(inventory, rules, args.schedule, holdouts, exclusions=exclusions, timing=timing)
         summary = schedule_summary(targets, rules, args.schedule)
         rows = assigned_updates(targets, inventory)
         fields = [key for key in UPDATE_FIELDS if key in {"date", "variable"} or any(key in row for row in rows)]
@@ -82,7 +98,6 @@ def _select(args: argparse.Namespace) -> int:
         tables.append((args.exclusions, exclusions, exclusion_fields))
     pdf, detail = report_paths(args.period, output)
     paths = [detail, *([pdf] if generate else []), *(path for path, _, _ in tables)]
-    sources = [args.rules, args.inventory, getattr(args, "holdouts", None)]
     if args.period:
         sources.extend([args.period / "period.yml", args.period.resolve().parent.parent / "evaluation.yml"])
     if {path.resolve() for path in paths} & {path.resolve() for path in sources if path}:
@@ -212,6 +227,7 @@ def add_commands(subparsers) -> None:
             "--overwrite", action="store_true", help="Explicitly replace existing output tables"
         )
         if action == "generate":
+            parser.add_argument("--project-dir", type=Path, help="Check dates against the project's runtime windows")
             parser.add_argument("--schedule", required=True, help="Schedule name in the rules")
             parser.add_argument(
                 "--holdouts",

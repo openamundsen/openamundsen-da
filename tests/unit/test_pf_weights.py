@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -118,31 +119,43 @@ def test_event_rejects_invalid_log_likelihoods(tmp_path, bad) -> None:
         combine_event_weights(frame, step_dir=step)
 
 
-def test_event_weights_resume_manifest_binds_config_inputs_and_ledger(tmp_path: Path) -> None:
+@pytest.mark.parametrize("variable", ["scf", "wet_snow"])
+def test_event_weights_resume_manifest_binds_config_inputs_and_ledger(tmp_path: Path, variable: str) -> None:
     project = tmp_path / "project"
     step = project / "steps" / "step_00"
     project.mkdir()
     (project / "project.yml").write_text("data_assimilation: {}\n", encoding="utf-8")
     step.mkdir(parents=True)
     (step / "step.yml").write_text("start_date: 2023-01-01\n", encoding="utf-8")
-    obs = step / "obs" / "obs_scf_TEST_20230101.csv"
+    obs = step / "obs" / f"obs_{variable}_TEST_20230101.csv"
     obs.parent.mkdir()
-    obs.write_text("scf,n_valid\n0.5,10\n", encoding="utf-8")
+    obs.write_text(f"{variable},n_valid\n0.5,10\n", encoding="utf-8")
     initialize_prior_weights(step, MEMBERS)
     weights = combine_event_weights(_event([0.5, 0.3, 0.2]), step_dir=step)
     weights["resampling_threshold"] = 2.1
     weights["resampled"] = False
-    weights_csv = step / "assim" / "weights_scf_20230101.csv"
-    write_event_weights(
+    weights_csv = step / "assim" / f"weights_{variable}_20230101.csv"
+    manifest_path = write_event_weights(
         weights_csv,
         weights,
         project_dir=project,
         step_dir=step,
     )
 
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if variable == "scf":
+        legacy = manifest.copy()
+        assert legacy.pop("optical_fsc_validity_version") == 1
+        manifest_path.write_text(json.dumps(legacy), encoding="utf-8")
+        with pytest.raises(ValueError, match="optical FSC validity"):
+            load_event_weights(weights_csv, project_dir=project, step_dir=step)
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    else:
+        assert "optical_fsc_validity_version" not in manifest
+
     resumed = load_event_weights(weights_csv, project_dir=project, step_dir=step)
     assert list(resumed["member_id"]) == MEMBERS
 
-    obs.write_text("scf,n_valid\n0.6,10\n", encoding="utf-8")
+    obs.write_text(f"{variable},n_valid\n0.6,10\n", encoding="utf-8")
     with pytest.raises(ValueError, match="inputs changed"):
         load_event_weights(weights_csv, project_dir=project, step_dir=step)

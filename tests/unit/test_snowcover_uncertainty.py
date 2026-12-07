@@ -6,6 +6,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import pytest
 import xarray as xr
 from pyproj import CRS
 from ruamel.yaml import YAML
@@ -34,19 +35,19 @@ def _write_eurac_style_scf_netcdf(path: Path) -> None:
         {
             "fsc": (
                 ("band", "y", "x"),
-                np.array([[[100.0, 205.0], [255.0, 0.0]]], dtype=np.float32),
+                np.array([[[0, 100, 50, 24.75, 50 + 2**-20, 99.75], [205, 210, 255, np.nan, -0.25, 100 + 2**-20]]]),
             ),
             "uncertainty": (
                 ("band", "y", "x"),
                 np.array(
-                    [[[10.12345, 99.0], [99.0, 40.98765]]],
+                    [[[10.12345, 40.98765, 20.0, 35.0, 23.0, 45.0], [99.0] * 6]],
                     dtype=np.float32,
                 ),
             ),
         },
         coords={
             "band": [1],
-            "x": np.array([0.5, 1.5], dtype=np.float32),
+            "x": np.arange(6) + 0.5,
             "y": np.array([1.5, 0.5], dtype=np.float32),
             "time": [np.datetime64("2024-04-01T00:00:00")],
         },
@@ -55,7 +56,10 @@ def _write_eurac_style_scf_netcdf(path: Path) -> None:
     ds["spatial_ref"].attrs["crs_wkt"] = CRS.from_epsg(4326).to_wkt()
     ds["spatial_ref"].attrs["spatial_ref"] = CRS.from_epsg(4326).to_wkt()
     path.parent.mkdir(parents=True, exist_ok=True)
-    ds.to_netcdf(path)
+    # The stored fill code of 50 also occurs as a valid decoded percentage.
+    ds.to_netcdf(path, encoding={"fsc": {
+        "dtype": "int32", "scale_factor": 2.0**-20, "add_offset": 100.0, "_FillValue": 50,
+    }})
 
 
 class SnowcoverUncertaintyTests(unittest.TestCase):
@@ -282,86 +286,6 @@ class SnowcoverUncertaintyTests(unittest.TestCase):
         self.assertAlmostEqual(float(row["cloud_fraction"]), 0.0, places=6)
         self.assertAlmostEqual(float(row["invalid_fraction"]), 0.5, places=6)
 
-    def test_summarize_snowcover_directory_reads_eurac_style_netcdf_crs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            setup_dir = root / "setup"
-            project_dir = setup_dir / "projects" / "project_2024_2025"
-            input_dir = setup_dir / "obs" / "snowcover"
-            roi_path = setup_dir / "env" / "roi.gpkg"
-            _write_project_yaml(
-                project_dir,
-                {
-                    "obs": {
-                        "snowcover": {
-                            "dir": "obs/snowcover",
-                            "product_tag": "SNOWCOVER",
-                            "classes": {
-                                "valid": [0, 100],
-                                "cloud": [205, 255],
-                                "water": [210],
-                                "nodata": [215],
-                            },
-                        }
-                    },
-                    "data_assimilation": {
-                        "uncertainty": {
-                            "scf": {
-                                "enabled": True,
-                                "ingest": {
-                                    "scf_variable": "fsc",
-                                    "uncertainty_variable": "uncertainty",
-                                    "time_variable": "time",
-                                },
-                            }
-                        }
-                    },
-                },
-            )
-            gdf = gpd.GeoDataFrame(
-                {"id": [1]},
-                geometry=[box(0.0, 0.0, 2.0, 2.0)],
-                crs="EPSG:4326",
-            )
-            roi_path.parent.mkdir(parents=True, exist_ok=True)
-            gdf.to_file(roi_path, driver="GPKG")
-            _write_eurac_style_scf_netcdf(input_dir / "SnowFLAKES_20240401_v3_eurac.nc")
-
-            outputs = summarize_snowcover_directory(
-                setup_dir=setup_dir,
-                input_dir=input_dir,
-                aoi=roi_path,
-                project_label="project_2024_2025",
-                output_root=setup_dir / "obs" / "summaries",
-                landcover_cfg=LandcoverMaskConfig(
-                    enabled=False,
-                    path=None,
-                    classes=tuple(),
-                    project_crs=CRS.from_epsg(4326),
-                ),
-            )
-
-            self.assertEqual(outputs, [input_dir / "SnowFLAKES_20240401_v3_eurac.nc"])
-            df = np.genfromtxt(
-                setup_dir / "obs" / "summaries" / "project_2024_2025" / "scf_summary.csv",
-                delimiter=",",
-                names=True,
-                dtype=None,
-                encoding="utf-8",
-            )
-            self.assertEqual(int(df["n_valid"]), 2)
-            self.assertEqual(int(df["n_cloud"]), 2)
-            self.assertAlmostEqual(float(df["cloud_fraction"]), 0.5, places=6)
-            self.assertAlmostEqual(float(df["scf"]), 0.5, places=6)
-            expected_unc_mean = float(
-                np.mean(np.array([10.12345, 40.98765], dtype=np.float32))
-            )
-            self.assertAlmostEqual(float(df["unc_mean"]), expected_unc_mean, places=6)
-            self.assertNotEqual(float(df["unc_mean"]), round(expected_unc_mean, 3))
-            self.assertEqual(float(df["unc_min"]), 10.123)
-            self.assertEqual(float(df["unc_max"]), 40.988)
-            self.assertEqual(str(df["source"]), "SnowFLAKES_20240401_v3_eurac.nc@2024-04-01T00:00:00Z")
-
     def test_out_of_range_uncertainty_raises(self):
         classes = SnowcoverClasses(
             valid=[0, 50, 100],
@@ -392,6 +316,99 @@ class SnowcoverUncertaintyTests(unittest.TestCase):
                 require_uncertainty=True,
             )
         self.assertIn("out of [0,100]", str(ctx.exception))
+
+
+@pytest.mark.parametrize(
+    ("valid_classes", "source", "valid_fsc", "valid_uncertainties"),
+    [
+        (list(range(101)), "product", [0, 100, 50, 24.75, 50 + 2**-20, 99.75],
+         [10.12345, 40.98765, 20, 35, 23, 45]),
+        ([0, 50, 100], "product", [0, 100, 50], [10.12345, 40.98765, 20]),
+        (list(range(101)), "internal", [0, 100, 50, 24.75, 50 + 2**-20, 99.75],
+         [0, 0, 57, 24.75, 50 - 2**-20, 0.25]),
+    ],
+    ids=["continuous-product", "discrete-product", "continuous-internal"],
+)
+def test_summarize_packed_scf_and_uncertainty(tmp_path, valid_classes, source, valid_fsc, valid_uncertainties):
+    project = tmp_path / "projects" / "project_2024_2025"
+    input_dir = tmp_path / "obs" / "snowcover"
+    ingest = {"scf_variable": "fsc", "time_variable": "time", "uncertainty_source": source}
+    uncertainty = {"enabled": True, "ingest": ingest}
+    if source == "product":
+        ingest["uncertainty_variable"] = "uncertainty"
+    else:
+        uncertainty.update(u_min=0, u_max=50, penalties=[{"source": "fsc", "classes": [50], "penalty": 7}])
+    _write_project_yaml(project, {
+        "obs": {"snowcover": {
+            "dir": "obs/snowcover", "product_tag": "SNOWCOVER",
+            "classes": {"valid": valid_classes, "cloud": [205], "water": [210], "nodata": [255]},
+        }},
+        "data_assimilation": {"uncertainty": {"scf": uncertainty}},
+    })
+    roi = tmp_path / "roi.gpkg"
+    gpd.GeoDataFrame({"id": [1]}, geometry=[box(0, 0, 6, 2)], crs="EPSG:4326").to_file(roi)
+    scene = input_dir / "SnowFLAKES_20240401_v3_eurac.nc"
+    _write_eurac_style_scf_netcdf(scene)
+    summaries = tmp_path / "obs" / "summaries"
+    outputs = summarize_snowcover_directory(
+        setup_dir=tmp_path, input_dir=input_dir, aoi=roi, project_label=project.name, output_root=summaries,
+        landcover_cfg=LandcoverMaskConfig(enabled=False, path=None, classes=(), project_crs=CRS.from_epsg(4326)),
+    )
+
+    assert outputs == [scene]
+    row = np.genfromtxt(summaries / project.name / "scf_summary.csv", delimiter=",", names=True,
+                        dtype=None, encoding="utf-8")
+    valid_count = len(valid_fsc)
+    assert row["n_valid"] == row["unc_n_valid"] == valid_count
+    assert row["n_cloud"] == 1
+    assert row["n_invalid"] == 12 - valid_count
+    assert row["cloud_fraction"] == pytest.approx(1 / (valid_count + 1))
+    assert row["invalid_fraction"] == pytest.approx(1 - valid_count / 12)
+    assert row["scf"] == pytest.approx(np.mean(valid_fsc) / 100)
+    assert row["unc_mean"] == pytest.approx(np.mean(valid_uncertainties), abs=1e-6)
+    assert row["unc_min"] == round(min(valid_uncertainties), 3)
+    assert row["unc_max"] == round(max(valid_uncertainties), 3)
+    assert row["source"] == f"{scene.name}@2024-04-01T00:00:00Z"
+
+
+def test_packed_netcdf_tiles_without_uncertainty_keep_fractional_snow_area(tmp_path):
+    project = tmp_path / "projects" / "demo"
+    _write_project_yaml(project, {
+        "obs": {"snowcover": {"product_tag": "TEST", "classes": {
+            "valid": list(range(101)), "cloud": [205], "water": [210], "nodata": [255],
+        }}},
+        "data_assimilation": {},
+    })
+    obs = tmp_path / "obs"
+    obs.mkdir()
+    roi = tmp_path / "roi.gpkg"
+    crs = CRS.from_epsg(25832)
+    gpd.GeoDataFrame({"id": [1]}, geometry=[box(0, 0, 4, 2)], crs=crs).to_file(roi)
+    # The first tile's out-of-range value would round to 100 in float32.
+    tiles = [("T32TPT", 0, [[100 + 2**-20, 66.25], [0.25, 50.25]]),
+             ("T32TQT", 2, [[40.25, 205], [np.nan, 210]])]
+    for tile, left, values in tiles:
+        ds = xr.Dataset({"fsc": (("y", "x"), values)}, coords={"x": [left + 0.5, left + 1.5], "y": [1.5, 0.5]})
+        ds["crs"] = xr.DataArray(0, attrs={"spatial_ref": crs.to_wkt(), "GeoTransform": f"{left} 1 0 2 0 -1"})
+        ds["fsc"].attrs["grid_mapping"] = "crs"
+        ds.to_netcdf(obs / f"{tile}_20240401.nc", encoding={"fsc": {
+            "dtype": "int32", "scale_factor": 2.0**-20, "add_offset": 100.0, "_FillValue": 50,
+        }})
+
+    summaries = tmp_path / "summaries"
+    outputs = summarize_snowcover_directory(
+        setup_dir=tmp_path, input_dir=obs, aoi=roi, project_label=project.name, output_root=summaries,
+        landcover_cfg=LandcoverMaskConfig(enabled=False, path=None, classes=(), project_crs=crs),
+    )
+
+    assert len(outputs) == 2
+    row = np.genfromtxt(summaries / project.name / "scf_summary.csv", delimiter=",", names=True,
+                        dtype=None, encoding="utf-8")
+    assert row["n_valid"] == 4
+    assert row["n_invalid"] == 4
+    assert row["n_cloud"] == 1
+    assert row["scf"] == pytest.approx((66.25 + 0.25 + 50.25 + 40.25) / 400)
+    assert row["n_snow"] == 2
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ from rasterio.warp import Resampling, reproject
 from openamundsen_da.core.constants import OBS_DIR_NAME
 from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.io.paths import find_project_yaml
+from openamundsen_da.observer.class_config import valid_optical_fsc
 from openamundsen_da.observer.scf_uncertainty import (
     ScfUncertaintyConfig,
     _build_uncertainty as build_internal_scf_uncertainty,
@@ -300,7 +301,7 @@ def _compute_internal_uncertainty(
         shape=data.shape,
     )
     unc, _fractions = build_internal_scf_uncertainty(
-        fsc=data.astype(np.float32, copy=False),
+        fsc=data,
         landcover_resampled=landcover,
         shadow_by_rule={},
         cfg=uncertainty_cfg.internal_config,
@@ -344,18 +345,10 @@ def _build_stats_row(
     unc_nodata: float | int | None = None,
     require_uncertainty: bool = False,
 ) -> dict[str, object] | None:
-    valid = (~mask) & np.isfinite(data)
-    if nodata is not None:
-        valid &= data != nodata
-    if classes.valid:
-        valid &= np.isin(data, classes.valid)
-    if classes.cloud:
-        valid &= ~np.isin(data, classes.cloud)
-    if classes.water:
-        valid &= ~np.isin(data, classes.water)
-    if classes.nodata:
-        valid &= ~np.isin(data, classes.nodata)
-
+    usable = valid_optical_fsc(
+        data, classes.valid, [*classes.cloud, *classes.water, *classes.nodata], raster_nodata=nodata,
+    )
+    valid = usable & ~mask
     n_valid = int(np.count_nonzero(valid))
     if n_valid == 0:
         return None
@@ -364,18 +357,7 @@ def _build_stats_row(
     scf = float(vals.mean())
     n_snow = int(round(scf * n_valid))
 
-    scene_valid = roi_mask & (~source_mask) & np.isfinite(data)
-    if nodata is not None and not (isinstance(nodata, float) and np.isnan(nodata)):
-        scene_valid &= data != nodata
-    if classes.valid:
-        scene_valid &= np.isin(data, classes.valid)
-    if classes.cloud:
-        scene_valid &= ~np.isin(data, classes.cloud)
-    if classes.water:
-        scene_valid &= ~np.isin(data, classes.water)
-    if classes.nodata:
-        scene_valid &= ~np.isin(data, classes.nodata)
-
+    scene_valid = usable & roi_mask & ~source_mask
     n_scene_valid = int(np.count_nonzero(scene_valid))
     invalid = roi_mask & (~scene_valid)
     n_invalid = int(np.count_nonzero(invalid))
@@ -442,6 +424,10 @@ def _compute_tif_stats(
             raise ValueError(f"Raster {raster_path} has no CRS; cannot align AOI/land cover")
         gdf, region_id = read_single_roi(aoi_path, required_field=region_field, to_crs=src.crs)
         data, mask, nodata, roi_mask, source_mask, transform = _mask_band(src, band_index=1, gdf=gdf, lc_cfg=lc_cfg)
+        if raster_path.suffix.lower() == ".nc":
+            # The simple NetCDF path uses GDAL's first band. Its mask is in stored units.
+            data = np.where(source_mask, np.nan, data.astype(float)) * src.scales[0] + src.offsets[0]
+            nodata = np.nan
 
         unc_data: np.ndarray | None = None
         unc_mask: np.ndarray | None = None
@@ -780,7 +766,7 @@ def summarize_snowcover_directory(
                 "time_source": row["time_source"],
                 "time_quality": row["time_quality"],
                 "n_valid": 0,
-                "n_snow": 0,
+                "snow_pixel_equivalents": 0.0,
                 "n_cloud": 0,
                 "n_invalid": 0,
                 "_n_scene_valid": 0,
@@ -794,7 +780,7 @@ def summarize_snowcover_directory(
                 slot["unc_max"] = float("-inf")
             agg[key] = slot
         slot["n_valid"] = int(slot["n_valid"]) + int(row.get("n_valid", 0))
-        slot["n_snow"] = int(slot["n_snow"]) + int(row.get("n_snow", 0))
+        slot["snow_pixel_equivalents"] += float(row["scf"]) * int(row["n_valid"])
         slot["n_cloud"] = int(slot["n_cloud"]) + int(row.get("n_cloud", 0))
         slot["n_invalid"] = int(slot["n_invalid"]) + int(row.get("n_invalid", 0))
         slot["_n_scene_valid"] = int(slot["_n_scene_valid"]) + int(row.get("_n_scene_valid", 0))
@@ -812,11 +798,11 @@ def summarize_snowcover_directory(
     out_rows: list[dict[str, object]] = []
     for entry in agg.values():
         n_valid = int(entry["n_valid"])
-        n_snow = int(entry["n_snow"])
+        snow_pixel_equivalents = float(entry["snow_pixel_equivalents"])
         n_cloud = int(entry["n_cloud"])
         n_invalid = int(entry["n_invalid"])
         n_scene_valid = int(entry["_n_scene_valid"])
-        scf = (n_snow / n_valid) if n_valid > 0 else 0.0
+        scf = snow_pixel_equivalents / n_valid
         denom = n_valid + n_cloud
         cloud_fraction = (n_cloud / denom) if denom > 0 else 0.0
         invalid_fraction = (n_invalid / (n_scene_valid + n_invalid)) if (n_scene_valid + n_invalid) > 0 else 0.0
@@ -827,7 +813,7 @@ def summarize_snowcover_directory(
             "time_source": entry["time_source"],
             "time_quality": entry["time_quality"],
             "n_valid": n_valid,
-            "n_snow": n_snow,
+            "n_snow": round(snow_pixel_equivalents),
             "n_cloud": n_cloud,
             "n_invalid": n_invalid,
             "scf": scf,

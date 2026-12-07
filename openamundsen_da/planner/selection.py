@@ -9,10 +9,13 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import Any, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 from openamundsen_da.util.observation_time import parse_utc_timestamp
 from openamundsen_da.util.station_da import is_station_variable
+
+if TYPE_CHECKING:
+    from .project_timing import ProjectTiming
 
 Row = Mapping[str, Any]
 IDENTITY = ("variable", "date", "observation_time", "source_id", "station_ids")
@@ -421,6 +424,19 @@ def candidate_rank(row: Row, rule: Rule, target: date) -> tuple:
     )
 
 
+def _project_choices(choices, target, used, timing):
+    if not timing.contains(target):
+        return [], f"Target {target} outside project period {timing.start.date()} through {timing.end.date()}"
+    issues = {}
+    for day in dict.fromkeys(day for day, _ in choices):
+        try:
+            timing.windows(used.keys() | {day})
+        except ValueError as exc:
+            issues[day] = str(exc)
+    eligible = [entry for entry in choices if entry[0] not in issues]
+    return eligible, " | ".join(dict.fromkeys(issues.values()))
+
+
 def generate_schedule(
     inventory: list[Row],
     rules: list[Rule],
@@ -428,6 +444,7 @@ def generate_schedule(
     holdouts: list[Row],
     *,
     exclusions: list[dict] | None = None,
+    timing: ProjectTiming | None = None,
 ) -> list[dict]:
     """Assign each fixed target in priority order and retain every missed target."""
     active = [r for r in rules if r.purpose == "assimilation" and r.schedule == schedule]
@@ -483,11 +500,16 @@ def generate_schedule(
                 ),
                 key=lambda item: candidate_rank(item[1], rule, target),
             )
+            project_reason = ""
+            if timing is not None and choices:
+                choices, project_reason = _project_choices(choices, target, used, timing)
             reason = ""
             conflict = ""
             selected = None
             preferred = choices[0][0] if choices else None
-            if not nearby:
+            if not choices and project_reason:
+                reason = project_reason
+            elif not nearby:
                 reason = "no observations within timing tolerance and active period"
             elif not qualified:
                 reason = "no observation passed quality screening"

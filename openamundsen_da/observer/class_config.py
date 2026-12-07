@@ -1,13 +1,46 @@
-"""Strict loaders for observation class lists from project configuration."""
+"""Observation class mappings and optical fractional snow-cover masks."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Sequence
 
+import numpy as np
+
 from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.io.paths import find_project_yaml
 from openamundsen_da.util.config_validators import require_mapping
+
+
+_FSC_PERCENT_CLASSES = frozenset(range(101))
+
+
+def optical_fsc_class_mask(data: np.ndarray, classes: Sequence[int]) -> np.ndarray:
+    """Match the full physical percentage interval or an explicit selection of codes."""
+    if not _FSC_PERCENT_CLASSES.issubset(classes):
+        return np.isin(data, classes)
+    matched = (data >= 0) & (data <= 100)
+    flags = [code for code in classes if code < 0 or code > 100]
+    if flags:
+        matched |= np.isin(data, flags)
+    return matched
+
+
+def valid_optical_fsc(
+    data: np.ndarray,
+    valid_classes: Sequence[int],
+    excluded_classes: Sequence[int],
+    *,
+    raster_nodata: float | int | None,
+) -> np.ndarray:
+    """Return usable optical FSC pixels in decoded percentage units."""
+    percent_codes = [code for code in valid_classes if 0 <= code <= 100] if valid_classes else range(101)
+    valid = optical_fsc_class_mask(data, percent_codes)
+    if excluded_classes:
+        valid &= ~np.isin(data, excluded_classes)
+    if raster_nodata is not None:
+        valid &= data != raster_nodata
+    return valid
 
 
 def _require_ints(

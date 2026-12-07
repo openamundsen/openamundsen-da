@@ -22,6 +22,9 @@
   observation_time: '2019-12-05T10:13:09.024000Z'
 - date: '2019-12-06'
   variable: station_hs
+- date: '2019-12-08'
+  variable: scf
+  observation_time: '2019-12-08T10:23:19.024000Z'
 - date: '2019-12-13'
   variable: station_hs
 - date: '2019-12-20'
@@ -85,9 +88,12 @@
 - date: '2020-03-24'
   variable: scf
   observation_time: '2020-03-24T10:06:49.024000Z'
-- date: '2020-04-08'
+- date: '2020-04-01'
   variable: scf
-  observation_time: '2020-04-08T10:10:21.024000Z'
+  observation_time: '2020-04-01T10:20:21.024000Z'
+- date: '2020-04-06'
+  variable: scf
+  observation_time: '2020-04-06T10:15:59.024000Z'
 - date: '2020-04-16'
   variable: scf
   observation_time: '2020-04-16T10:15:49.024000Z'
@@ -97,12 +103,15 @@
 - date: '2020-04-23'
   variable: scf
   observation_time: '2020-04-23T10:05:49.024000Z'
+- date: '2020-04-26'
+  variable: scf
+  observation_time: '2020-04-26T10:15:49.024000Z'
 - date: '2020-04-30'
   variable: wet_snow_line
   observation_time: '2020-04-30T05:26:24Z'
-- date: '2020-05-03'
+- date: '2020-05-06'
   variable: scf
-  observation_time: '2020-05-03T10:05:49.024000Z'
+  observation_time: '2020-05-06T10:15:59.024000Z'
 - date: '2020-05-21'
   variable: scf
   observation_time: '2020-05-21T10:20:31.024000Z'

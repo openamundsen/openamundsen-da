@@ -6,9 +6,6 @@
   observation_time: '2020-10-30T10:11:39.024000Z'
 - date: '2020-11-01'
   variable: station_hs
-- date: '2020-11-07'
-  variable: scf
-  observation_time: '2020-11-07T10:22:31.024000Z'
 - date: '2020-11-14'
   variable: scf
   observation_time: '2020-11-14T10:13:01.024000Z'
@@ -31,6 +28,9 @@
   observation_time: '2020-12-12T10:23:29.024000Z'
 - date: '2020-12-13'
   variable: station_hs
+- date: '2020-12-19'
+  variable: scf
+  observation_time: '2020-12-19T10:13:29.024000Z'
 - date: '2020-12-20'
   variable: station_hs
 - date: '2020-12-26'
@@ -42,6 +42,9 @@
   observation_time: '2021-01-08T10:13:19.024000Z'
 - date: '2021-01-10'
   variable: station_hs
+- date: '2021-01-13'
+  variable: scf
+  observation_time: '2021-01-13T10:14:01.024000Z'
 - date: '2021-01-17'
   variable: station_hs
 - date: '2021-01-24'
@@ -77,12 +80,15 @@
 - date: '2021-03-24'
   variable: scf
   observation_time: '2021-03-24T10:10:21.024000Z'
-- date: '2021-04-01'
+- date: '2021-04-03'
   variable: scf
-  observation_time: '2021-04-01T10:15:59.024000Z'
+  observation_time: '2021-04-03T10:10:21.024000Z'
 - date: '2021-04-08'
   variable: scf
   observation_time: '2021-04-08T10:05:49.024000Z'
+- date: '2021-04-16'
+  variable: scf
+  observation_time: '2021-04-16T10:20:21.024000Z'
 - date: '2021-04-21'
   variable: wet_snow_line
   observation_time: '2021-04-21T17:07:12Z'
@@ -110,15 +116,18 @@
 - date: '2021-05-25'
   variable: wet_snow_line
   observation_time: '2021-05-25T05:26:24Z'
-- date: '2021-05-26'
+- date: '2021-05-28'
   variable: scf
-  observation_time: '2021-05-26T10:20:21.024000Z'
+  observation_time: '2021-05-28T10:05:59.024000Z'
 - date: '2021-05-31'
   variable: wet_snow_line
   observation_time: '2021-05-31T05:26:24Z'
-- date: '2021-06-15'
+- date: '2021-06-12'
   variable: scf
-  observation_time: '2021-06-15T10:20:21.024000Z'
+  observation_time: '2021-06-12T10:10:31.024000Z'
+- date: '2021-06-17'
+  variable: scf
+  observation_time: '2021-06-17T10:05:59.026000Z'
 - date: '2021-06-22'
   variable: scf
   observation_time: '2021-06-22T10:10:31.024000Z'

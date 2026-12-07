@@ -58,6 +58,6 @@
 - date: '2022-05-08'
   variable: wet_snow_line
   observation_time: '2022-05-08T05:26:24Z'
-- date: '2022-06-25'
+- date: '2022-06-27'
   variable: scf
-  observation_time: '2022-06-25T10:15:59.024000Z'
+  observation_time: '2022-06-27T10:06:11.024000Z'

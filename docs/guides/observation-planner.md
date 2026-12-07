@@ -66,6 +66,14 @@ also recognizes existing schedules under `schedules/`.
 
 ## Define a schedule
 
+Pass `--project-dir` to fit updates within the configured simulation dates.
+For a particle filter, the final update must leave time for the following
+propagation step. If a candidate cannot fit, the planner tries another eligible
+date within the target's tolerance. A missed target and its reason appear in
+the report. A particle batch smoother can use observations through the end of
+its smoothing window. Omit `--project-dir` to draft a schedule from an
+inventory before setting up a project.
+
 Each `schedules/<name>.yml` file contains defaults and observation-specific
 settings. The planner also reads the older `schedules/<name>/rules.yml` layout.
 Use `monthly` for calendar months or a positive integer for a fixed
@@ -188,7 +196,7 @@ openamundsen-da planner holdouts --period "$period"
 
 ```bash
 for cadence in monthly 14-day 7-day; do
-  openamundsen-da planner generate --period "$period" --schedule "$cadence"
+  openamundsen-da planner generate --project-dir "$project" --period "$period" --schedule "$cadence"
 done
 
 openamundsen-da planner plot --period "$period"
