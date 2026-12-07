@@ -12,7 +12,7 @@ import rasterio
 from rasterio.warp import transform as transform_coordinates
 
 from openamundsen_da.util.station_transfer_config import station_transfer_depth_output, validate_protected_station_count
-from openamundsen_da.observer.fraction_obs import resolve_obs_product_tag
+from openamundsen_da.observer.fraction_obs import build_obs_candidate_paths, resolve_obs_product_tag
 from openamundsen_da.util.station_da import (
     StationAssimilationConfig,
     is_station_variable,
@@ -353,6 +353,17 @@ def validate_assimilation_requirements(
     batch = da_cfg.get("method") == "particle_batch_smoother"
     event_steps = window_steps_for_events(steps, events) if batch else steps[:-1]
     bench_cfg = da_cfg.get("benchmark") or {}
+    check_optical = needs_scf and not batch and isinstance(bench_cfg, dict) and "optical_reference" in bench_cfg
+    if check_optical:
+        from openamundsen_da.benchmark.optical_reference import optical_model_operator, optical_scene_identity
+
+        try:
+            optical_model_operator(project_dir)
+        except (TypeError, ValueError) as exc:
+            errors.append(str(exc))
+        for event in events[len(event_steps):]:
+            if event.variable == "scf":
+                errors.append(f"Optical update on {event.date} requires a prepared assimilation step")
     benchmark_variables = set()
     if isinstance(bench_cfg, dict):
         for raw in bench_cfg.get("independent_variables") or []:
@@ -420,12 +431,23 @@ def validate_assimilation_requirements(
             continue
 
         prod_tag = ev.product or resolve_obs_product_tag(ev.variable, setup_dir=setup_dir, project_dir=project_dir)
-        base_name = f"obs_{ev.variable}_{ev.date.strftime('%Y%m%d')}.csv"
-        prod_name = f"obs_{ev.variable}_{prod_tag}_{ev.date.strftime('%Y%m%d')}.csv"
-        candidates = [step_dir / "obs" / base_name, step_dir / "obs" / prod_name]
-        if not any(p.is_file() for p in candidates):
+        candidates = build_obs_candidate_paths(
+            step_dir=step_dir, variable=ev.variable, date=datetime.combine(ev.date, datetime.min.time()), product=prod_tag,
+        )
+        verify_scene = check_optical and ev.variable == "scf"
+        if verify_scene and ((da_cfg.get("uncertainty") or {}).get("scf") or {}).get("enabled", False):
+            # The SCF likelihood uses only the product-tagged CSV when uncertainty is enabled.
+            candidates = candidates[1:]
+        observation = next((path for path in candidates if path.is_file()), None)
+        if observation is None:
             expect = " or ".join(p.name for p in candidates)
             errors.append(f"{step_dir.name}: missing obs CSV for {ev.variable} ({ev.product}) on {ev.date} -> expected {expect}")
+
+        elif verify_scene:
+            try:
+                optical_scene_identity(pd.read_csv(observation), event_date=ev.date)
+            except ValueError as exc:
+                errors.append(f"{observation}: {exc}")
 
     if errors:
         raise ValueError("Config/obs/output validation failed:\n- " + "\n- ".join(errors))

@@ -549,6 +549,14 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
             errors.append(str(exc))
     variables = _validate_events(project, errors=errors)
     da = project.get("data_assimilation") if isinstance(project.get("data_assimilation"), dict) else {}
+    benchmark = da.get("benchmark")
+    if isinstance(benchmark, dict) and "optical_reference" in benchmark:
+        from openamundsen_da.benchmark.optical_reference import parse_optical_reference
+
+        try:
+            parse_optical_reference(benchmark)
+        except ValueError as exc:
+            errors.append(str(exc))
     try:
         if station_transfer_config(da) is not None and "station_hs" in variables:
             station_transfer_depth_output(grids)

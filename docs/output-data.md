@@ -109,6 +109,17 @@ To place the terrain map alongside other project maps, add a panel with
 supports the usual scale bar and station-marker options.
 [Terrain unit configuration]({{ site.baseurl }}{% link guides/configuration.md %}#terrain-units)
 
+For a single project or subdomain leaf with `benchmark.optical_reference`
+configured, the generated SCF update map shows the open-loop class, prior and
+posterior snow probabilities, and the observed binary snow class at the
+acquisition-matched model time. All four panels use the cells scored under
+the primary FSC and coverage thresholds. Custom maps can request the same
+fields with `kind: optical_update` and `source: open_loop_binary`,
+`prior_probability`, `posterior_probability` or `observed_binary`. The top-level
+subdomain map retains the satellite FSC panel because each leaf has its own
+update weights and time window. For continuous satellite FSC in a custom
+map, use `kind: fsc` and omit `source`.
+
 ## Particle-weight and stochastic provenance
 
 Every step stores `assim/prior_weights.csv` with `member_id`, `log_weight` and

@@ -178,6 +178,11 @@ data_assimilation:
     state_pattern: model_state.pickle.gz
 
   benchmark:
+    optical_reference:
+      primary_fsc_percent: 10
+      sensitivity_fsc_percent: [50, 90]
+      min_valid_area_percent: 75
+      sensitivity_valid_area_percent: [100]
     independent_variables:
       - station_swe
     score_station_sigma_threshold: 200
@@ -285,6 +290,8 @@ Notes:
 - Observation class mappings and product tags are configured under project YAML `obs.*`.
 - `data_assimilation.benchmark` does not enable or disable benchmarking; the sequential PF pipeline always runs it. This block extends the benchmark scope and controls benchmark output location and plot writing. The benchmark presentation itself is fixed and lean: one assimilation-date skill plot plus two compact summary tables.
 - `independent_variables` may currently list only the DA-supported families: `scf`, WSF (`wet_snow`), WSLA (`wet_snow_line`), `station_hs`, `station_swe`.
+- `benchmark.optical_reference` enables a binary satellite reference for evaluating optical snow-cover updates. The two primary settings are required. The optional sensitivity lists add alternatives, in percent. Every combination is evaluated from the same model output. Each cell's FSC is the overlap-area-weighted mean over its valid observed area. Valid coverage is that area divided by the eligible model cell's area. A cell meeting the minimum coverage is classified as snow when its FSC reaches the configured threshold. Clouds, missing observations and fixed spatial exclusions contribute no observed snow or snow-free area.
+- In the Rofental example, the generated optical update map uses 10% FSC on cells with at least 75% valid area. The sensitivity table also evaluates 50% and 90% FSC and a fully observed footprint. The modeled event is defined separately by the project's snow-depth threshold (3 cm in Rofental). On identical valid cells, the raw Brier score averages the squared difference between each model probability and the binary satellite class. Smaller values indicate closer agreement with the assimilated scene. The fractional SCF observation continues to drive the assimilation likelihood. [Aalstad et al., §§2.3.7 and 3.3](https://doi.org/10.1016/j.rse.2019.111618) · [Rottler et al., §3.2 and Figs. 8–9](https://doi.org/10.1002/hyp.15279)
 - `score_station_sigma_threshold` optionally excludes high-uncertainty station rows from non-sigma-aware benchmark metrics (`CRPSS`, `NER`) while leaving sigma-aware `zSkill` unchanged. The threshold is compared against the resolved station uncertainty percent from `obs/stations/stations_da_metadata.csv`.
 - For the sequential PF, `prior_forcing.random_seed` and `resampling.seed` are required non-negative
   seeds. The default forcing refresh also requires `rejuvenation.seed`. With

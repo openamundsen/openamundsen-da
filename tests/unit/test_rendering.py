@@ -38,6 +38,13 @@ def test_required_render_writes_stable_completion_evidence(
     assert payload["output_count"] == 2
     assert rendering_mod.validate_render_completion(project) == evidence
     assert result.report_paths[0].is_file()
+    original = evidence.read_bytes()
+    monkeypatch.setattr(rendering_mod, "active_retention_generation", lambda _project: (1, "complete"))
+    monkeypatch.setattr(rendering_mod, "render_project_plots", lambda **_kwargs: None)
+    monkeypatch.setattr(rendering_mod, "build_project_collection_pdf", lambda **_kwargs: result.report_paths[0])
+    result.plot_paths[0].write_bytes(b"updated probability map")
+    rendering_mod.render_required_project_outputs(project, max_workers=1)
+    assert evidence.read_bytes() == original
 
 
 def test_render_evidence_excludes_mutable_performance_output_and_remains_stable(

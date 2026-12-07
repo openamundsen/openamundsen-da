@@ -182,6 +182,11 @@ data_assimilation:
     enabled: true
     classes_to_exclude: [2, 3, 13]
   benchmark:
+    optical_reference:
+      primary_fsc_percent: 10
+      sensitivity_fsc_percent: [50, 90]
+      min_valid_area_percent: 75
+      sensitivity_valid_area_percent: [100]
     independent_variables:
     - station_swe
     performance_scores_exclude_variables: [station_swe]

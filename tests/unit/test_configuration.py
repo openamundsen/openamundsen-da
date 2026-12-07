@@ -91,6 +91,16 @@ data_assimilation:
     return project_dir
 
 
+def test_project_validation_rejects_misspelled_optical_reference_setting(tmp_path: Path) -> None:
+    project_dir = _write_valid_project(tmp_path)
+    path = project_dir / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  prior_forcing:", "  benchmark:\n    optical_reference: {min_snow_percent: 10}\n  prior_forcing:"
+    ))
+    with pytest.raises(ProjectValidationError, match="min_snow_percent"):
+        load_project_configuration(project_dir)
+
+
 def test_load_project_configuration_returns_canonical_absolute_paths(tmp_path: Path) -> None:
     project_dir = _write_valid_project(tmp_path)
 

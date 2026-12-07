@@ -263,13 +263,27 @@ def prepare_project(project_dir: str | Path, *, overwrite: bool = False) -> Prep
 
 
 def render_project(project_dir: str | Path, *, max_workers: int | None = None) -> RenderResult:
-    """Strictly regenerate configured plots, maps and project report."""
+    """Regenerate configured plots, maps, optical update scores and the project report."""
     config = load_project_configuration(project_dir)
     try:
         if config.project["data_assimilation"].get("method") == "particle_batch_smoother":
             from openamundsen_da.pipeline.batch_smoother import render_batch_project
 
             return render_batch_project(config.project_dir)
+        benchmark = config.project["data_assimilation"].get("benchmark") or {}
+        if "optical_reference" in benchmark:
+            from openamundsen_da.benchmark.optical_reference import parse_optical_reference
+            from openamundsen_da.benchmark.optical_scores import write_optical_update_scores
+            from openamundsen_da.benchmark.pipeline import load_benchmark_config
+            from openamundsen_da.methods.viz.maps.data import is_top_level_subdomain_project
+
+            if not is_top_level_subdomain_project(config.project_dir):
+                settings = parse_optical_reference(benchmark)
+                write_optical_update_scores(
+                    setup_dir=config.setup_dir, project_dir=config.project_dir,
+                    results_dir=load_benchmark_config(config.project_dir).output_dir,
+                    settings=settings, reuse_retained=True,
+                )
         return render_required_project_outputs(config.project_dir, max_workers=max_workers)
     except Exception as exc:
         if isinstance(exc, ProjectRenderError):
