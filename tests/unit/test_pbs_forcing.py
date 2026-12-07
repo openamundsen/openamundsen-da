@@ -72,6 +72,7 @@ def test_winter_initial_draws_shared_between_settings_independent_between_winter
     setup = tmp_path / "setup"
     meteo = setup / "meteo"
     meteo.mkdir(parents=True)
+    (setup / "domain.yml").write_text("timestep: h\n")
     (meteo / "station.csv").write_text(
         "date,temp,precip,rel_hum,sw_in\n"
         "2022-10-01,273.15,1,80,100\n2023-10-01,273.15,1,80,100\n"

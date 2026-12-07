@@ -6,12 +6,14 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from ruamel.yaml.error import YAMLError
 
 from openamundsen_da.exceptions import LowDiskEmergencyError, LowDiskPauseError
 from openamundsen_da.manifests import write_manifest_atomic
 from openamundsen_da.pipeline.project_skeleton import create_project_skeleton
+from openamundsen_da.util.meteo import filter_and_write_meteo
 from openamundsen_da.util.storage_budget import (
     DEFAULT_POINT_VARIABLE_COUNT,
     EMERGENCY_USED_FRACTION,
@@ -177,6 +179,34 @@ def test_catalog_preserves_complete_project_storage_bound(tmp_path: Path) -> Non
     assert indexed == legacy
     assert catalog.summary()["forcing_files_parsed"] == 1
     assert catalog.summary()["forcing_window_queries"] >= 1
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize("timestep", ["3h", "1D"])
+def test_short_window_reserves_native_station_aggregation_rows(
+    tmp_path: Path, timestep: str, indexed: bool,
+) -> None:
+    setup, project = _unmaterialized_project(tmp_path)
+    (project / "demo.yml").write_text("data_assimilation:\n  prior_forcing: {ensemble_size: 2}\n")
+    setup_yaml = setup / "north.yml"
+    setup_yaml.write_text(setup_yaml.read_text().replace("timestep: 1D", "timestep: 1h"))
+    step = project / "steps/step_00_init"
+    step.mkdir(parents=True)
+    instant = pd.Timestamp("2023-01-02")
+    (step / "00.yml").write_text(f"start_date: '{instant}'\nend_date: '{instant}'\ntimestep: {timestep}\n")
+    meteo = setup / "meteo"
+    rows = pd.date_range("2023-01-01", "2023-01-03", freq="15min")
+    (meteo / "a.csv").write_text("date,temp\n" + "".join(f"{time},273.4\n" for time in rows))
+
+    staged = tmp_path / "staged"
+    filter_and_write_meteo(meteo, staged, instant, instant, model_timestep=pd.Timedelta(timestep))
+    per_member = sum(path.stat().st_size for path in staged.glob("*.csv"))
+    estimate = estimate_project_storage_components(
+        setup_dir=setup, project_dir=project, grid_cell_count=4,
+        source_catalog=SourceCatalog(trusted_root=setup) if indexed else None,
+    )
+
+    assert estimate.forcing_bytes >= 3 * per_member  # two ensemble members and the deterministic control
 
 
 def test_forcing_estimate_scales_each_station_coverage_independently(tmp_path: Path) -> None:
@@ -911,6 +941,7 @@ def test_project_reserve_covers_pending_steps_and_final_compaction(tmp_path: Pat
                 start=datetime.fromisoformat(start),
                 end=datetime.fromisoformat(end),
                 ensemble_size=2,
+                model_timestep=pd.Timedelta(days=1),
             )
         )
 

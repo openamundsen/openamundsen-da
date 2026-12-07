@@ -312,11 +312,12 @@ def build_post_run_plot_tasks(
     include_fraction_overlay: bool = True,
 ) -> List[PlotTask]:
     """Build final project-level plot tasks executed after the run completes."""
+    da = (_read_yaml_file(find_project_yaml(cfg.project_dir)) or {}).get("data_assimilation") or {}
+    reference = da.get("method") == "ensemble_open_loop"
     plot_tasks: List[PlotTask] = []
     forcing_steps = steps
     generation = active_retention_generation(cfg.project_dir)
     if generation and generation[1] == "complete" and project_ensemble_forcing_path(cfg.project_dir).is_file():
-        da = _read_yaml_file(find_project_yaml(cfg.project_dir))["data_assimilation"]
         if da.get("spatial_mode") != "semi_distributed" and "random_walk" not in da and da.get("method") != "particle_batch_smoother":
             # The compact station store merges overlapping steps. A step plot
             # can only be reproduced exactly while its original CSVs exist.
@@ -369,8 +370,10 @@ def build_post_run_plot_tasks(
             },
         )
     )
-    if include_fraction_overlay:
+    if include_fraction_overlay and (not reference or (cfg.project_dir / "plots.yml").is_file()):
         plot_tasks.append(build_fraction_overlay_task(cfg))
+    if reference:
+        return plot_tasks
     weights_csvs: List[Path] = []
     for step_dir in steps:
         assim_dir = Path(step_dir) / "assim"

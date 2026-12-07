@@ -44,6 +44,7 @@ def _setup(tmp: Path, local: bool, compact: bool = False, *, walk=False, region_
     project = setup / "projects" / "demo"
     meteo = setup / "meteo"
     meteo.mkdir(parents=True)
+    (setup / "domain.yml").write_text("timestep: h\n")
     (meteo / "stations.csv").write_text("id,name,x,y,alt\nA,Station A,100,100,2000\n")
     (meteo / "A.csv").write_text(
         "date,temp,rel_hum,precip,sw_in\n2023-01-01,273.15,75,1,100\n2023-01-02,273.15,75,1,100\n"

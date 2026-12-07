@@ -33,7 +33,7 @@ from openamundsen_da.core.constants import LOGURU_FORMAT
 from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.core.launch import launch_members
 from openamundsen_da.core.prior_forcing import build_prior_ensemble
-from openamundsen_da.benchmark.pipeline import run_project_benchmark
+from openamundsen_da.benchmark.pipeline import project_benchmark_enabled, run_project_benchmark
 from openamundsen_da.io.paths import (
     read_step_config,
     find_setup_yaml,
@@ -750,10 +750,14 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
     elif "random_walk" in da:
         accounting_filename = "walk_storage_accounting.json"
     unit_grid = read_terrain_unit_grid(cfg.project_dir) if spatial else None
-    if not spatial:
+    if not spatial or da.get("method") == "ensemble_open_loop":
         initial_weight_csv, initial_weight_manifest = prior_weight_paths(steps[0])
         if initial_weight_csv.is_file() and initial_weight_manifest.is_file():
-            load_prior_weights(steps[0], [member.name for member in initial_members])
+            ledger = load_prior_weights(steps[0], [member.name for member in initial_members])
+            if da.get("method") == "ensemble_open_loop" and not np.allclose(
+                ledger["weight"], 1 / len(initial_members), rtol=0, atol=1e-14,
+            ):
+                raise ValueError(f"Open-loop ensemble requires equal member weights in {steps[0]}")
         elif initial_weight_csv.exists() or initial_weight_manifest.exists():
             raise RuntimeError(f"Incomplete PF prior-weight ledger in {steps[0] / 'assim'}")
         else:
@@ -1417,7 +1421,7 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
                 fields=required_fields,
             )
 
-    try:
+    if project_benchmark_enabled(da):
         benchmark_outputs = run_project_benchmark(
             project_dir=cfg.project_dir,
             setup_dir=cfg.setup_dir,
@@ -1425,13 +1429,7 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
             overwrite=cfg.overwrite,
             reuse_existing_prerequisites=True,
         )
-        logger.info(
-            "Benchmark stage complete -> {}",
-            benchmark_outputs.get("manifest", cfg.project_dir / "results" / "benchmark" / "manifest.json"),
-        )
-    except Exception:
-        logger.exception("Project benchmarking failed")
-        raise
+        logger.info("Benchmark stage complete -> {}", benchmark_outputs.get("manifest"))
 
     render_result = render_required_project_outputs(
         cfg.project_dir,

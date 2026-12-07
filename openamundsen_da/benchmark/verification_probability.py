@@ -73,6 +73,11 @@ def _source_commit() -> str:
     return __commit_id__ or "unknown"
 
 
+def _unassimilated(da):
+    # Older standalone verification exports used an explicit empty event list.
+    return da.get("method") == "ensemble_open_loop" or da.get("assimilation_events") == []
+
+
 def _entry_weights(project_dir, step_dir, previous, member_ids, spec, da):
     shape = (spec.rows, spec.cols)
     spatial = da.get("spatial_mode") == "semi_distributed"
@@ -85,7 +90,7 @@ def _entry_weights(project_dir, step_dir, previous, member_ids, spec, da):
     else:
         units = np.array([1])
         lookup = np.ones(shape, dtype=np.intp)
-    if da.get("assimilation_events") == []:
+    if _unassimilated(da):
         basis = "uniform_no_assimilation"
         weights = np.full((len(units), len(member_ids)), 1.0 / len(member_ids))
         digest = None
@@ -121,7 +126,7 @@ def write_verification_probability(
     start, end = step_start_end(step_dir)
     if position == 0 and start != datetime.fromisoformat(str(project["start_date"])):
         raise ValueError(f"First verification window differs from project start in {step_dir}")
-    if da.get("assimilation_events") == [] and (len(steps) != 1 or end != datetime.fromisoformat(str(project["end_date"]))):
+    if _unassimilated(da) and (len(steps) != 1 or end != datetime.fromisoformat(str(project["end_date"]))):
         raise ValueError("An unassimilated reference must span the project in one propagation window")
     clock = load_model_clock_config(setup_dir)
     if not start <= model_time <= end or (model_time - start) % clock.timestep:

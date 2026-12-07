@@ -103,6 +103,20 @@ def test_cold_start_and_no_assimilation_references_use_uniform_weights(tmp_path,
 
 
 @pytest.mark.parametrize("spatial", [False, True])
+def test_open_loop_method_needs_no_event_list_or_weight_updates(tmp_path, spatial):
+    setup, project, step = _example(tmp_path, spatial, first=True, no_da=True)
+    config_path = project / "test.yml"
+    config = yaml.safe_load(config_path.read_text())
+    da = config["data_assimilation"]
+    da["method"] = "ensemble_open_loop"
+    del da["assimilation_events"]
+    config_path.write_text(yaml.safe_dump(config))
+    with xr.open_dataset(write_verification_probability(setup, project, step, TIME, REQUESTS)) as ds:
+        assert ds.weight_basis == "uniform_no_assimilation"
+        np.testing.assert_allclose(ds.snow_presence_probability.values[0, 0, :2], [.5, .5])
+
+
+@pytest.mark.parametrize("spatial", [False, True])
 def test_missing_expected_ledger_does_not_replace_previous_export(tmp_path, spatial):
     setup, project, step = _example(tmp_path, spatial)
     path = write_verification_probability(setup, project, step, TIME, REQUESTS)

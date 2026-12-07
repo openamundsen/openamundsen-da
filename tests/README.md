@@ -7,6 +7,11 @@ continuity, forcing persistence and daily summaries in both spatial modes.
 The [Rofental PBS example](../examples/README.md#try-the-particle-batch-smoother)
 exercises the same method through the public project commands.
 
+To compare continuous and windowed propagation with the real model, run
+`python -m pytest -q tests/integration/test_ensemble_open_loop.py` in the
+framework environment. The short two-member Rofental runs exercise the public
+prepare/run commands with fixed and evolving forcing corrections.
+
 ## Recommended Workflow
 
 Start a feature branch from its intended target and open a draft PR for fast

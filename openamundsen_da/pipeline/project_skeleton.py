@@ -124,14 +124,14 @@ def _load_project_config(setup_dir: Path, project_dir: Path) -> tuple[timedelta,
     end = _parse_datetime(str(cfg.get("end_date")))
 
     from openamundsen_da.methods.pbs.windows import water_year_start
-    from openamundsen_da.planner.validation import project_event_rows
+    from openamundsen_da.planner.validation import project_event_rows, requires_assimilation_events
 
     da = cfg.get("data_assimilation") or {}
     batch = da.get("method") == "particle_batch_smoother"
     annual_start = water_year_start(da.get("particle_batch_smoother", {})) if batch else None
     assim_dates: List[datetime] = []
     events_cfg = project_event_rows(project_dir, cfg) or []
-    if not isinstance(events_cfg, list) or (not events_cfg and not batch):
+    if not isinstance(events_cfg, list) or (not events_cfg and requires_assimilation_events(da)):
         raise ValueError(f"'data_assimilation.assimilation_events' missing or empty in {project_yaml}")
     for entry in events_cfg:
         if not isinstance(entry, dict):

@@ -439,6 +439,21 @@ def collect_project_report_summary(project_dir: Path) -> ProjectReportSummary:
             )
         )
 
+    if da_cfg.get("method") == "ensemble_open_loop":
+        sections = (
+            ProjectReportSection("Open-loop ensemble", (
+                f"Project: {project_dir.name}",
+                f"Period: {_format_value(cfg.get('start_date'))} to {_format_value(cfg.get('end_date'))}",
+                "Members propagate without assimilation and retain equal weights (1/N).",
+                "The deterministic control is a separate trajectory.",
+                "Prior forcing: " + _format_mapping_values(prior_cfg, ("ensemble_size", "random_seed")),
+                "Prior spread: " + _format_mapping_values(prior_cfg, ("sigma_t", "mu_p", "sigma_p", "sigma_rh", "sigma_sw")),
+            )),
+            _setup_yaml_summary_section(project_dir),
+            ProjectReportSection("Computing Cost", _computing_cost_lines(_read_perf_stats(project_dir))),
+        )
+        return ProjectReportSummary(project_dir=project_dir, project_yaml=project_yaml, sections=sections)
+
     likelihood_lines = []
     for key in ("scf", "wet_snow", "wet_snow_line"):
         likelihood_lines.append(

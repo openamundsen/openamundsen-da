@@ -69,6 +69,17 @@ def _read_table(value, project_dir):
     raise ValueError("expected an inline sequence of rows or a project-relative CSV or YAML path")
 
 
+def requires_assimilation_events(da: dict) -> bool:
+    """Return whether a project needs at least one scheduled update."""
+    return da.get("method") not in ("particle_batch_smoother", "ensemble_open_loop")
+
+
+def _open_loop_schedule(rows):
+    if rows is not None and rows != []:
+        raise ValueError("data_assimilation.assimilation_events must be omitted or empty for ensemble_open_loop")
+    return []
+
+
 def _reference(project_dir, value):
     path = Path(value)
     if path.is_absolute():
@@ -108,6 +119,8 @@ def _inputs(project_dir, da, *, schedule=None, inventory=None, rules=None, withh
         return _reference(project_dir, value) if isinstance(value, str) else value
 
     source = resolve(da.get("assimilation_events") if schedule is None else schedule)
+    if source is None and da.get("method") == "ensemble_open_loop":
+        source = []
     configured = settings if period is None else {}
     inventory = resolve(configured.get("inventory") if inventory is None else inventory)
     rules = resolve(configured.get("rules") if rules is None else rules)
@@ -459,6 +472,8 @@ def validate_schedule(project_dir, *, schedule=None, inventory=None, rules=None,
         inputs = _inputs(project_dir, da, schedule=schedule, inventory=inventory, rules=rules, withheld=withheld,
                          schedule_name=schedule_name, period=period)
         rows = _read_table(inputs.schedule, project_dir)
+        if da.get("method") == "ensemble_open_loop":
+            _open_loop_schedule(rows)
         withheld_rows = _read_table(inputs.withheld, project_dir)
         if inputs.withheld:
             report.withheld = withheld_rows
@@ -664,7 +679,7 @@ def validate_schedule(project_dir, *, schedule=None, inventory=None, rules=None,
         for target in target_dates(rule):
             if (rule.variable, target) not in assigned:
                 report.warnings.append(f"missing target {target} for {rule.variable}")
-    if not rows and not active and da.get("method") != "particle_batch_smoother":
+    if not rows and not active and requires_assimilation_events(da):
         report.errors.append("schedule: empty, expected date and variable rows")
     report.events.sort(key=lambda event: event["date"])
     return report
@@ -674,11 +689,12 @@ def project_event_rows(project_dir, project):
     """Resolve a reviewed schedule at the same boundary used by the CLI."""
     da = project.get("data_assimilation") or {}
     if not reviewed_schedule(da):
-        return da.get("assimilation_events")
+        rows = da.get("assimilation_events")
+        return _open_loop_schedule(rows) if da.get("method") == "ensemble_open_loop" else rows
     report = validate_schedule(project_dir, project=project)
     if report.errors:
         raise ValueError("\n".join(report.errors))
-    if not report.events and da.get("method") != "particle_batch_smoother":
+    if not report.events and requires_assimilation_events(da):
         raise ValueError("No assimilation_events assigned for this project")
     return report.events
 

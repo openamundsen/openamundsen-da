@@ -7,7 +7,9 @@ import math
 from pathlib import Path
 from typing import Any
 
-from openamundsen_da.planner.validation import planner_input_paths, project_event_rows, reviewed_schedule
+from openamundsen_da.planner.validation import (
+    planner_input_paths, project_event_rows, requires_assimilation_events, reviewed_schedule,
+)
 from openamundsen_da.terrain_units import terrain_unit_config
 from openamundsen_da.exceptions import ProjectValidationError
 from openamundsen_da.io.paths import find_project_yaml, find_setup_yaml
@@ -186,8 +188,8 @@ def validate_random_walk(da: dict[str, Any], setup: dict[str, Any]) -> None:
 
 def _validate_method(da, setup, run_mode, errors):
     method = da.get("method", "particle_filter")
-    if method not in ("particle_filter", "particle_batch_smoother"):
-        errors.append("data_assimilation.method must be particle_filter or particle_batch_smoother")
+    if method not in ("particle_filter", "particle_batch_smoother", "ensemble_open_loop"):
+        errors.append("data_assimilation.method must be particle_filter, particle_batch_smoother or ensemble_open_loop")
     if method == "particle_batch_smoother":
         from openamundsen_da.core.forcing_persistence import validate_pbs_forcing
         from openamundsen_da.methods.pbs.summaries import validate_summary_grids
@@ -215,7 +217,12 @@ def _validate_method(da, setup, run_mode, errors):
             errors.append("The PBS retains member trajectories and requires output.retention: full")
         if run_mode != "single":
             errors.append("The PBS requires a single project in domain_wide or semi_distributed spatial mode")
-    elif "particle_batch_smoother" in da:
+    if method == "ensemble_open_loop":
+        if "rejuvenation" in da or "resampling" in da:
+            errors.append("Remove PF resampling and rejuvenation settings for ensemble_open_loop")
+        if run_mode != "single":
+            errors.append("ensemble_open_loop requires run_mode: single")
+    if method != "particle_batch_smoother" and "particle_batch_smoother" in da:
         errors.append("particle_batch_smoother settings require method: particle_batch_smoother")
 
 
@@ -231,7 +238,7 @@ def _validate_ensemble_stages(da: dict[str, Any], *, errors: list[str]) -> None:
     for key in ("sigma_t", "sigma_p", "sigma_rh", "sigma_sw"):
         _finite_number(prior, key, path=prior_path, errors=errors, minimum=0.0)
 
-    if da.get("method") == "particle_batch_smoother":
+    if da.get("method") in ("particle_batch_smoother", "ensemble_open_loop"):
         return
 
     if "rejuvenation" in da or "random_walk" not in da:
@@ -375,7 +382,7 @@ def _validate_observation_product(
         _required(classes, key, path=f"{path}.classes", errors=errors)
 
 
-def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
+def _validate_events(project: dict[str, Any], project_dir: Path, *, errors: list[str]) -> set[str]:
     da = _mapping(project.get("data_assimilation"), path="project.data_assimilation", errors=errors)
     _unknown_keys(da, _DA_KEYS, path="project.data_assimilation", errors=errors)
     spatial_mode = da.get("spatial_mode", "domain_wide")
@@ -405,8 +412,14 @@ def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
             path="project.data_assimilation.restart",
             errors=errors,
         )
-    raw_events = da.get("assimilation_events")
-    if not isinstance(raw_events, list) or (not raw_events and da.get("method") != "particle_batch_smoother"):
+    try:
+        raw_events = project_event_rows(project_dir, project)
+    except (ValueError, OSError, TypeError, AttributeError) as exc:
+        errors.append(str(exc))
+        return set()
+    if reviewed_schedule(da):
+        da["assimilation_events"] = raw_events
+    if not isinstance(raw_events, list) or (not raw_events and requires_assimilation_events(da)):
         errors.append("project.data_assimilation.assimilation_events must be a non-empty list")
         return set()
 
@@ -451,6 +464,8 @@ def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
 
 def _validate_uncertainty(project: dict[str, Any], variables: set[str], setup_dir: Path, errors: list[str]) -> None:
     da = project.get("data_assimilation") if isinstance(project.get("data_assimilation"), dict) else {}
+    if da.get("method") == "ensemble_open_loop" and "uncertainty" not in da:
+        return
     uncertainty = _mapping(da.get("uncertainty"), path="project.data_assimilation.uncertainty", errors=errors)
     required_products = set()
     if "scf" in variables:
@@ -544,10 +559,9 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
     if isinstance(da_section, dict) and reviewed_schedule(da_section):
         try:
             planner_inputs = planner_input_paths(resolved_project, da_section)
-            da_section["assimilation_events"] = project_event_rows(resolved_project, project)
         except (ValueError, OSError, TypeError, AttributeError) as exc:
             errors.append(str(exc))
-    variables = _validate_events(project, errors=errors)
+    variables = _validate_events(project, resolved_project, errors=errors)
     da = project.get("data_assimilation") if isinstance(project.get("data_assimilation"), dict) else {}
     if isinstance(da.get("output"), dict) and "verification" in da["output"]:
         from openamundsen_da.util.verification_times import matched_verification_times
@@ -580,16 +594,18 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
     _validate_method(da, setup, run_mode, errors)
     _validate_ensemble_stages(da, errors=errors)
     _validate_likelihood(da, variables, errors=errors)
-    obs = _mapping(project.get("obs"), path="project.obs", errors=errors)
+    reference = da.get("method") == "ensemble_open_loop"
+    obs = _mapping(project.get("obs", {} if reference else None), path="project.obs", errors=errors)
     _unknown_keys(obs, _OBS_KEYS, path="project.obs", errors=errors)
-    stations = _mapping(obs.get("stations"), path="project.obs.stations", errors=errors)
-    _unknown_keys(stations, _OBS_STATION_KEYS, path="project.obs.stations", errors=errors)
-    _contained_path(
-        setup_dir,
-        _required(stations, "dir", path="project.obs.stations", errors=errors),
-        path="project.obs.stations.dir",
-        errors=errors,
-    )
+    if not reference or "stations" in obs:
+        stations = _mapping(obs.get("stations"), path="project.obs.stations", errors=errors)
+        _unknown_keys(stations, _OBS_STATION_KEYS, path="project.obs.stations", errors=errors)
+        _contained_path(
+            setup_dir,
+            _required(stations, "dir", path="project.obs.stations", errors=errors),
+            path="project.obs.stations.dir",
+            errors=errors,
+        )
     if "scf" in variables:
         _validate_observation_product(
             name="snowcover",

@@ -185,7 +185,7 @@ def test_conservative_likelihood_on_offset_partial_pixels(tmp_path, observable):
     meteo = tmp_path / "meteo"
     write_csv(meteo / "A.csv", [{"date": when, "temp": 270.}])
     da = {"spatial_mode": "semi_distributed", "prior_forcing": {"ensemble_size": 2}}
-    inherit_forcing_particles(step, second, meteo, da, when, when)
+    inherit_forcing_particles(step, second, meteo, da, when, when, model_timestep=pd.Timedelta(hours=1))
     model_path = raster.replace("2024-04-01", "2024-04-02")
     write_raster(second / "ensembles/prior/open_loop/results" / model_path, [fields["open_loop"]], transform)
     for name in members:

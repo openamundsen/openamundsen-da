@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from openamundsen_da.benchmark.pipeline import project_benchmark_enabled
 from openamundsen_da.configuration import ProjectConfiguration, load_project_configuration
 from openamundsen_da.core.terrain_forcing import FORCING_FILENAME, walk_forcing_files
 from openamundsen_da.exceptions import (
@@ -38,6 +39,7 @@ from openamundsen_da.io.paths import (
     member_dir_for_index,
 )
 from openamundsen_da.methods.pf.terrain_analysis import terrain_analysis_paths
+from openamundsen_da.methods.pf.weights import prior_weight_paths
 from openamundsen_da.methods.viz.reports import build_project_collection_pdf
 from openamundsen_da.observer.satellite_scf import generate_project_from_summary as prepare_scf_observations
 from openamundsen_da.observer.satellite_wet_snow_s1 import (
@@ -45,7 +47,7 @@ from openamundsen_da.observer.satellite_wet_snow_s1 import (
 )
 from openamundsen_da.pipeline.cleanup import clean_project_artifacts
 from openamundsen_da.pipeline.project_skeleton import create_project_skeleton
-from openamundsen_da.pipeline.rendering import render_required_project_outputs
+from openamundsen_da.pipeline.rendering import render_completion_manifest_path, render_required_project_outputs
 from openamundsen_da.planner.validation import reviewed_schedule
 from openamundsen_da.results import CleanupResult, PreparationResult, RenderResult, RunResult, WorkflowStatus
 from openamundsen_da.terrain_units import (
@@ -184,6 +186,8 @@ def prepare_project(project_dir: str | Path, *, overwrite: bool = False) -> Prep
         "input_digest": digest,
         "inputs": inventory,
     }
+    if config.project["data_assimilation"].get("method") == "ensemble_open_loop":
+        manifest["method"] = "ensemble_open_loop"
     if reviewed_schedule(config.project["data_assimilation"]):
         manifest["reviewed_events"] = config.project["data_assimilation"]["assimilation_events"]
     write_manifest_atomic(manifest_path, manifest)
@@ -200,9 +204,9 @@ def prepare_project(project_dir: str | Path, *, overwrite: bool = False) -> Prep
         elif overwrite and existing and existing.get("terrain_units"):
             for path in (*terrain_unit_paths(config.project_dir), config.project_dir / "results/maps/terrain_units.png"):
                 path.unlink(missing_ok=True)
-        events = da["assimilation_events"]
+        events = da.get("assimilation_events", [])
         variables = {str(event["variable"]).lower() for event in events}
-        obs = config.project["obs"]
+        obs = config.project.get("obs", {})
         if "scf" in variables:
             section = obs["snowcover"]
             prepare_scf_observations(
@@ -322,10 +326,14 @@ def _software_version() -> str:
 
 def _required_run_outputs(config: ProjectConfiguration) -> tuple[Path | None, Path | None]:
     compact = (config.project_dir / "results" / "grids" / "da_output_grids.nc").resolve()
-    benchmark = (config.project_dir / "results" / "benchmark" / "manifest.json").resolve()
+    da = config.project["data_assimilation"]
+    benchmark = None
+    batch = da.get("method") == "particle_batch_smoother"
+    if not batch and project_benchmark_enabled(da):
+        result_dir = (da.get("benchmark") or {}).get("output_dir", "results/benchmark")
+        benchmark = (config.project_dir / result_dir / "manifest.json").resolve()
     perf_csv = (config.project_dir / "results" / "plots" / "perf" / "project_perf_metrics.csv").resolve()
     perf_plot = (config.project_dir / "results" / "plots" / "perf" / "project_perf.png").resolve()
-    batch = config.project["data_assimilation"].get("method") == "particle_batch_smoother"
     required = [perf_csv, perf_plot]
     if batch:
         root = config.project_dir / "results" / "pbs"
@@ -336,13 +344,20 @@ def _required_run_outputs(config: ProjectConfiguration) -> tuple[Path | None, Pa
                 "daily_summaries.csv", "station_observations.csv", "catchment_swe.csv", "plots/summary.pdf",
             ))
     else:
-        required.extend([compact, benchmark])
+        required.append(compact)
+        if benchmark is not None:
+            required.append(benchmark)
+        if da.get("method") == "ensemble_open_loop":
+            step, = list_steps_sorted(config.project_dir)
+            required.extend(prior_weight_paths(step))
         required.extend(verification_consumers(config.project_dir))
     missing = [path for path in required if not path.is_file()]
     if missing:
         raise ProjectRunError("Required run output(s) missing: " + ", ".join(str(path) for path in missing))
     if batch:
         return None, None
+    if benchmark is None:
+        return compact, None
     try:
         benchmark_data = json.loads(benchmark.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -470,6 +485,10 @@ def _result_from_manifest(
         map_paths=tuple((config.project_dir / path).resolve() for path in render.get("maps", [])),
         report_paths=tuple((config.project_dir / path).resolve() for path in render.get("reports", [])),
     )
+    if config.project["data_assimilation"].get("method") == "ensemble_open_loop":
+        for path in (*render_result.plot_paths, *render_result.map_paths, *render_result.report_paths):
+            if not path.is_file():
+                raise ProjectRunError(f"Missing rendered output {path}; rerun the project render command")
     deleted = tuple((config.project_dir / path).resolve() for path in cleanup.get("deleted_paths", []))
     cleanup_result = CleanupResult(
         project_dir=config.project_dir,
@@ -517,7 +536,8 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
     da = config.project["data_assimilation"]
     reviewed = "reviewed_events" in preparation or reviewed_schedule(da)
     batch = da.get("method") == "particle_batch_smoother"
-    if batch or reviewed or "terrain_units" in da or "terrain_units" in preparation:
+    if (batch or "ensemble_open_loop" in (da.get("method"), preparation.get("method"))
+            or reviewed or "terrain_units" in da or "terrain_units" in preparation):
         _, current_digest = _preparation_inputs(config)
         if (preparation.get("input_digest") != current_digest
                 or (reviewed and preparation.get("reviewed_events") != da["assimilation_events"])):
@@ -636,6 +656,16 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
             if path.resolve() != manifest_path.resolve()
             and (config.project_dir / "results" / "plots" / "perf").resolve() not in path.resolve().parents
         ]
+        if da.get("method") == "ensemble_open_loop":
+            step, = list_steps_sorted(config.project_dir)
+            # A reference may be rendered again after compact cleanup. Its identity
+            # binds reusable scientific data; the render manifest tracks figures.
+            rendered = {
+                *render_result.plot_paths, *render_result.map_paths, *render_result.report_paths,
+                render_completion_manifest_path(config.project_dir),
+            }
+            output_files = [path for path in output_files if path not in rendered]
+            output_files.extend((*prior_weight_paths(step), step / "assim" / "prior_forcing_manifest.json"))
         output_files.extend(forcing_outputs)
         outputs = file_inventory(root=config.setup_dir, files=output_files)
         duration = time.monotonic() - started
@@ -660,6 +690,8 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
                 ],
             }
         )
+        if da.get("method") == "ensemble_open_loop":
+            manifest["method"] = "ensemble_open_loop"
         if batch:
             manifest["smoother_manifest"] = "results/pbs/windows.json"
         manifest["stages"]["cleanup"] = "success"

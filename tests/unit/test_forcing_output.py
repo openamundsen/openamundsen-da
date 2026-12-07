@@ -200,3 +200,31 @@ def test_forcing_temp_validation_failure_preserves_accepted_target(tmp_path: Pat
     with pytest.raises(ValueError, match="bad temp"):
         write_project_ensemble_forcing(project)
     assert target.read_bytes() == b"accepted"
+
+
+def test_daily_archive_attributes_boundary_midnight_to_the_consuming_window(tmp_path):
+    import json
+    import pandas as pd
+
+    project = tmp_path / "setup/projects/daily"
+    project.mkdir(parents=True)
+    (project / "daily.yml").write_text("start_date: '2023-01-02'\n")
+    for number, day in enumerate(("2023-01-02", "2023-01-03")):
+        step = project / "steps" / f"step_0{number}"
+        (step / "assim").mkdir(parents=True)
+        (step / f"step_0{number}.yml").write_text(f"start_date: '{day}'\nend_date: '{day}'\n")
+        ledger = "prior_forcing_manifest.json" if number == 0 else "rejuvenate_manifest.json"
+        (step / "assim" / ledger).write_text(json.dumps({
+            "schema_version": 1, "station_input_timestep": "1 days 00:00:00", "window_start": day,
+        }))
+        times = pd.date_range(day, periods=25, freq="h", name="date")
+        for name in ("open_loop", "member_001"):
+            meteo = step / "ensembles/prior" / name / "meteo"
+            meteo.mkdir(parents=True)
+            pd.DataFrame({"precip": 10 ** number}, index=times).to_csv(meteo / "A.csv")
+
+    write_project_ensemble_forcing(project)
+    series = load_compact_forcing_series(project, station_filename="A.csv", member="member_001", variables=["precip"])
+    np.testing.assert_array_equal(series.precip, [1.] * 24 + [10.] * 24)
+    assert series.index[0] == pd.Timestamp("2023-01-02 01:00")
+    assert series.loc["2023-01-03 00:00", "precip"] == 1

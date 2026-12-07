@@ -1,0 +1,27 @@
+# Copy to projects/ensemble_open_loop/ inside a working copy of the Rofental setup.
+run_mode: single
+start_date: '2022-11-15'
+end_date: '2022-11-23'
+data_assimilation:
+  method: ensemble_open_loop
+  prior_forcing:
+    ensemble_size: 4
+    random_seed: 7
+    sigma_t: 1.0
+    mu_p: -0.055
+    sigma_p: 0.6
+    sigma_rh: 1.2
+    sigma_sw: 0.15
+  random_walk:
+    interval: model
+    air_temperature: {std_24h: 0}
+    dew_point: {std_24h: 0}
+    precipitation: {std_24h: 0.03, centering: mean}
+    shortwave: {std_24h: 0}
+  h_of_x: {method: depth_threshold, variable: hs, params: {h0: 0.03}}
+  landcover_mask: {enabled: false}
+  output:
+    grids: {format: netcdf}
+    verification:
+      snow_presence_probability:
+        times: ['2022-11-20T11:00:00Z']
