@@ -91,6 +91,16 @@ data_assimilation:
     return project_dir
 
 
+def test_project_validation_rejects_misspelled_optical_reference_setting(tmp_path: Path) -> None:
+    project_dir = _write_valid_project(tmp_path)
+    path = project_dir / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  prior_forcing:", "  benchmark:\n    optical_reference: {min_snow_percent: 10}\n  prior_forcing:"
+    ))
+    with pytest.raises(ProjectValidationError, match="min_snow_percent"):
+        load_project_configuration(project_dir)
+
+
 def test_load_project_configuration_returns_canonical_absolute_paths(tmp_path: Path) -> None:
     project_dir = _write_valid_project(tmp_path)
 
@@ -388,3 +398,39 @@ def test_station_transfer_rejects_invalid_controls(override: dict, key: str) -> 
     section = {"selection": "background_correlation", "min_abs_correlation": 0.3, **override}
     with pytest.raises(ValueError, match=key):
         station_transfer_config({"spatial_mode": "semi_distributed", "station": {"transfer": section}})
+
+
+@pytest.mark.parametrize(("verification", "message"), [
+    ("{unexpected: []}", "unexpected"),
+    ("{snow_presence_probability: {dates: []}}", "dates"),
+    ("{snow_presence_probability: {}}", "must be a list"),
+    ("{snow_presence_probability: {times: ['2023-04-26']}}", "timezone"),
+])
+def test_optical_verification_rejects_malformed_requests(tmp_path, verification, message):
+    project_dir = _write_valid_project(tmp_path)
+    path = project_dir / "winter.yml"
+    path.write_text(path.read_text().replace("  output:", f"  output:\n    verification: {verification}"))
+    with pytest.raises(ProjectValidationError, match=message):
+        load_project_configuration(project_dir)
+
+
+def test_optical_verification_validates_depth_operator_and_source(tmp_path):
+    project_dir = _write_valid_project(tmp_path)
+    path = project_dir / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  output:",
+        "  h_of_x: {method: depth_threshold, variable: hs, params: {h0: 0.03}}\n"
+        "  output:\n    verification:\n      snow_presence_probability:\n"
+        "        times: ['2023-04-26T10:05:59.024Z']",
+    ))
+    setup = project_dir.parent.parent / "alpine.yml"
+    base = "timezone: 1\ntimestep: 3h\n" + setup.read_text()
+    setup.write_text(base)
+    with pytest.raises(ProjectValidationError, match="instantaneous"):
+        load_project_configuration(project_dir)
+    setup.write_text(base.replace("    format: netcdf", "    format: netcdf\n    variables:\n"
+                                  "      - {name: snowdepth_instantaneous, var: snow.depth}"))
+    assert load_project_configuration(project_dir).project_dir == project_dir
+    path.write_text(path.read_text().replace("method: depth_threshold", "method: logistic"))
+    with pytest.raises(ProjectValidationError, match="depth_threshold"):
+        load_project_configuration(project_dir)

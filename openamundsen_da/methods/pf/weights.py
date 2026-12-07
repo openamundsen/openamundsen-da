@@ -113,13 +113,8 @@ def write_event_weights(
     return write_manifest_atomic(event_weights_manifest_path(weights_csv), manifest)
 
 
-def load_event_weights(
-    weights_csv: Path,
-    *,
-    project_dir: Path,
-    step_dir: Path,
-) -> pd.DataFrame:
-    """Load event weights only when their config, inputs and ancestry still match."""
+def validated_event_weights_manifest(weights_csv: Path) -> dict:
+    """Verify the durable event ledger even after transient model outputs are retired."""
     weights_csv = Path(weights_csv)
     manifest_path = event_weights_manifest_path(weights_csv)
     manifest = load_manifest(manifest_path)
@@ -137,6 +132,17 @@ def load_event_weights(
         raise ValueError(f"Incomplete event-weights manifest: {manifest_path}")
     if not weights_csv.is_file() or manifest.get("weights_sha256") != sha256_file(weights_csv):
         raise ValueError(f"Event-weights hash mismatch: {weights_csv}")
+    return manifest
+
+
+def load_event_weights(
+    weights_csv: Path,
+    *,
+    project_dir: Path,
+    step_dir: Path,
+) -> pd.DataFrame:
+    """Load event weights only when their config, inputs and ancestry still match."""
+    manifest = validated_event_weights_manifest(weights_csv)
     root = Path(project_dir).resolve()
     current_inventory = file_inventory(
         root=root,

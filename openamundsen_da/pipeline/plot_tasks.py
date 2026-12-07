@@ -11,6 +11,8 @@ from typing import Callable, List
 from loguru import logger
 
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.io.paths import find_project_yaml, list_station_files_forcing, project_ensemble_forcing_path
+from openamundsen_da.util.retention import active_retention_generation
 from openamundsen_da.methods.viz.maps import project_maps_enabled, render_project_maps
 from openamundsen_da.methods.viz.maps.generated import default_project_maps_rerun_command
 from openamundsen_da.methods.viz.maps.runner import ProjectMapRenderError
@@ -311,7 +313,15 @@ def build_post_run_plot_tasks(
 ) -> List[PlotTask]:
     """Build final project-level plot tasks executed after the run completes."""
     plot_tasks: List[PlotTask] = []
-    for step_dir in steps:
+    forcing_steps = steps
+    generation = active_retention_generation(cfg.project_dir)
+    if generation and generation[1] == "complete" and project_ensemble_forcing_path(cfg.project_dir).is_file():
+        da = _read_yaml_file(find_project_yaml(cfg.project_dir))["data_assimilation"]
+        if da.get("spatial_mode") != "semi_distributed" and "random_walk" not in da and da.get("method") != "particle_batch_smoother":
+            # The compact station store merges overlapping steps. A step plot
+            # can only be reproduced exactly while its original CSVs exist.
+            forcing_steps = [step for step in steps if list_station_files_forcing(step, "prior")[1]]
+    for step_dir in forcing_steps:
         plot_tasks.append(
             PlotTask(
                 name=f"forcing:{Path(step_dir).name}",

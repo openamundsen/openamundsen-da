@@ -101,7 +101,7 @@ def test_cli_missing_run_mode_fails_without_rewriting_project_yaml(
     assert project_yaml.read_text(encoding="utf-8") == original
 
 
-def test_post_run_plot_tasks_include_setup_weights_overview(tmp_path: Path) -> None:
+def test_post_run_plot_tasks_include_setup_weights_overview(tmp_path: Path, monkeypatch) -> None:
     setup_dir = tmp_path / "setup"
     project_dir = setup_dir / "projects" / "project_2022_2023"
     step_dir = project_dir / "steps" / "step_01_event"
@@ -132,6 +132,14 @@ def test_post_run_plot_tasks_include_setup_weights_overview(tmp_path: Path) -> N
     assert overview_task.func is plot_tasks.plot_setup_weights_overview
     assert overview_task.args == (project_dir,)
     assert overview_task.kwargs == {}
+    forcing_task = f"forcing:{step_dir.name}"
+    assert forcing_task in names
+    retained = plot_tasks.project_ensemble_forcing_path(project_dir)
+    retained.parent.mkdir(parents=True, exist_ok=True)
+    retained.touch()
+    monkeypatch.setattr(plot_tasks, "active_retention_generation", lambda _project: (1, "complete"))
+    after_cleanup = {task.name for task in plot_tasks.build_post_run_plot_tasks(cfg, [step_dir])}
+    assert after_cleanup == set(names) - {forcing_task}
 
 
 def test_configured_overview_needs_benchmark_scores_detects_score_panels(tmp_path: Path) -> None:
