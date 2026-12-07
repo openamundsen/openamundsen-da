@@ -7,6 +7,9 @@ continuity, forcing persistence and daily summaries in both spatial modes.
 The [Rofental PBS example](../examples/README.md#try-the-particle-batch-smoother)
 exercises the same method through the public project commands.
 
+The stationary forcing tests compare PF window restarts with a continuous reference,
+check inheritance across terrain units and compare the PF and PBS forcing trajectories.
+
 ## Recommended Workflow
 
 Start a feature branch from its intended target and open a draft PR for fast

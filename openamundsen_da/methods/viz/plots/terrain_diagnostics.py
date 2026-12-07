@@ -77,7 +77,7 @@ def plot_terrain_weights(project_dir: Path, output: Path, *, backend: str = "Agg
 def plot_terrain_forcing(
     step: Path, output_dir: Path, *, ensemble: str, backend: str, walk: bool = False, terrain: bool = True,
 ) -> Path:
-    """Plot constant corrections or the terminal corrections of a forcing random walk."""
+    """Plot constant corrections or the last corrections in an evolving forcing series."""
     import matplotlib
 
     matplotlib.use(backend or "Agg")

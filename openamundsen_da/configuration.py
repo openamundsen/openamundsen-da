@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from openamundsen_da.core.forcing_persistence import pf_forcing_mode, validate_forcing_persistence
 from openamundsen_da.planner.validation import planner_input_paths, project_event_rows, reviewed_schedule
 from openamundsen_da.terrain_units import terrain_unit_config
 from openamundsen_da.exceptions import ProjectValidationError
@@ -33,6 +34,7 @@ _DA_KEYS = {
     "assimilation_events",
     "observation_planner",
     "benchmark",
+    "forcing_persistence",
     "forcing_region_id",
     "h_of_x",
     "landcover_mask",
@@ -169,12 +171,14 @@ def _nonnegative_seed(mapping: dict[str, Any], key: str, *, path: str, errors: l
         errors.append(f"{path}.{key} must be non-negative")
 
 
-def validate_random_walk(da: dict[str, Any], setup: dict[str, Any]) -> None:
+def validate_forcing_evolution(da: dict[str, Any], setup: dict[str, Any]) -> None:
     """Validate opt-in forcing evolution against the owning model clock."""
+    if "forcing_persistence" in da or da.get("method") == "particle_batch_smoother":
+        validate_forcing_persistence(da)
     if "forcing_region_id" in da:
         region = da["forcing_region_id"]
-        if "random_walk" not in da or not isinstance(region, str) or not region.strip():
-            raise ValueError("forcing_region_id requires a random_walk and a non-empty string ID")
+        if pf_forcing_mode(da) is None or not isinstance(region, str) or not region.strip():
+            raise ValueError("forcing_region_id requires random_walk or forcing_persistence and a non-empty string ID")
     if "random_walk" in da:
         from openamundsen_da.core.random_walk import WalkConfig
         from openamundsen_da.util.observation_time import parse_model_timestep
@@ -184,12 +188,14 @@ def validate_random_walk(da: dict[str, Any], setup: dict[str, Any]) -> None:
         WalkConfig.parse(da["random_walk"], timestep)
 
 
+validate_random_walk = validate_forcing_evolution
+
+
 def _validate_method(da, setup, run_mode, errors):
     method = da.get("method", "particle_filter")
     if method not in ("particle_filter", "particle_batch_smoother"):
         errors.append("data_assimilation.method must be particle_filter or particle_batch_smoother")
     if method == "particle_batch_smoother":
-        from openamundsen_da.core.forcing_persistence import validate_pbs_forcing
         from openamundsen_da.methods.pbs.summaries import validate_summary_grids
         from openamundsen_da.methods.pbs.windows import water_year_start
 
@@ -201,7 +207,6 @@ def _validate_method(da, setup, run_mode, errors):
                           path="particle_batch_smoother", errors=errors)
             try:
                 water_year_start(options)
-                validate_pbs_forcing(da)
                 validate_summary_grids(setup)
             except ValueError as exc:
                 errors.append(str(exc))
@@ -234,7 +239,7 @@ def _validate_ensemble_stages(da: dict[str, Any], *, errors: list[str]) -> None:
     if da.get("method") == "particle_batch_smoother":
         return
 
-    if "rejuvenation" in da or "random_walk" not in da:
+    if "rejuvenation" in da or pf_forcing_mode(da) is None:
         rejuvenation_path = "project.data_assimilation.rejuvenation"
         rejuvenation = _mapping(da.get("rejuvenation"), path=rejuvenation_path, errors=errors)
         if "rebase_open_loop" in rejuvenation:
@@ -574,9 +579,9 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
     except ValueError as exc:
         errors.append(str(exc))
     try:
-        validate_random_walk(da, setup)
+        validate_forcing_evolution(da, setup)
     except ValueError as exc:
-        errors.append(f"project.data_assimilation.random_walk: {exc}")
+        errors.append(f"project.data_assimilation: {exc}")
     _validate_method(da, setup, run_mode, errors)
     _validate_ensemble_stages(da, errors=errors)
     _validate_likelihood(da, variables, errors=errors)
@@ -638,4 +643,4 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
     )
 
 
-__all__ = ["ProjectConfiguration", "load_project_configuration", "validate_random_walk"]
+__all__ = ["ProjectConfiguration", "load_project_configuration", "validate_forcing_evolution", "validate_random_walk"]

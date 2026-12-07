@@ -1,4 +1,4 @@
-"""Stationary forcing errors for complete particle batch smoother trajectories."""
+"""Stationary forcing errors for ensemble member trajectories."""
 
 from __future__ import annotations
 
@@ -13,14 +13,30 @@ from openamundsen_da.core.random_walk import VARIABLES
 from openamundsen_da.util.keyed_rng import keyed_rng
 
 
-def validate_pbs_forcing(da: Mapping) -> tuple[float, ...]:
-    """Return each variable's decorrelation time in hours (infinity for fixed)."""
+def pf_forcing_mode(da: Mapping) -> str | None:
+    """Return the configured PF forcing evolution law, if any."""
     if "random_walk" in da:
-        raise ValueError("particle_batch_smoother forcing_persistence is incompatible with random_walk")
+        return "random_walk"
+    if "forcing_persistence" in da:
+        return "forcing_persistence"
+    return None
+
+
+def uses_evolving_forcing(da: Mapping) -> bool:
+    """Whether the run applies forcing corrections at model time."""
+    return pf_forcing_mode(da) is not None or da.get("method") == "particle_batch_smoother"
+
+
+def validate_forcing_persistence(da: Mapping) -> tuple[float, ...]:
+    """Resolve the shared settings, including the original smoother-only spelling."""
+    if "random_walk" in da:
+        raise ValueError("forcing_persistence is incompatible with random_walk")
     smoother = da.get("particle_batch_smoother", {})
     if not isinstance(smoother, Mapping):
         raise ValueError("particle_batch_smoother must be a mapping")
-    block = smoother.get("forcing_persistence", {})
+    if "forcing_persistence" in da and "forcing_persistence" in smoother:
+        raise ValueError("Specify forcing_persistence once, under data_assimilation")
+    block = da.get("forcing_persistence", smoother.get("forcing_persistence", {}))
     if not isinstance(block, Mapping) or set(block) - set(VARIABLES):
         raise ValueError(f"forcing_persistence accepts only {', '.join(VARIABLES)}")
     hours = []
@@ -38,6 +54,10 @@ def validate_pbs_forcing(da: Mapping) -> tuple[float, ...]:
     return tuple(hours)
 
 
+# Retain the original parser name for callers using the PBS configuration.
+validate_pbs_forcing = validate_forcing_persistence
+
+
 class StationaryForcing:
     """Evolve offsets and log multipliers with the exact stationary Gaussian transition.
 
@@ -46,38 +66,56 @@ class StationaryForcing:
     so changing one variable's persistence preserves the other three streams.
     """
 
-    def __init__(self, da: Mapping, seed: int, member: str, origin, timestep, values):
-        hours = np.asarray(validate_pbs_forcing(da))
+    def __init__(self, da: Mapping, seed: int, member: str, origin, timestep, values, *, checkpoint=None):
+        hours = np.asarray(validate_forcing_persistence(da))
         prior = da["prior_forcing"]
         self._active = np.isfinite(hours)
         self._multipliers = self._active & np.array([False, True, False, True])
         self._mean = np.array([0., float(prior["mu_p"]), 0., 0.])[self._active]
         sigma = np.array([float(prior[key]) for key in ("sigma_t", "sigma_p", "sigma_rh", "sigma_sw")])
         self._interval = pd.Timedelta(timestep)
+        if pd.isna(self._interval) or self._interval <= pd.Timedelta(0):
+            raise ValueError("The forcing timestep must be positive")
         elapsed = (self._interval / pd.Timedelta(hours=1)) / hours[self._active]
         self._rho = np.exp(-elapsed)
         self._noise = sigma[self._active] * np.sqrt(-np.expm1(-2 * elapsed))
-        self._time = pd.Timestamp(origin)
-        self._rng = keyed_rng(seed, "pbs_forcing", self._time.isoformat(), member)
+        origin = pd.Timestamp(origin)
+        self._time = origin if checkpoint is None else pd.Timestamp(checkpoint)
+        elapsed = self._time - origin
+        if pd.isna(elapsed) or elapsed < pd.Timedelta(0) or elapsed % self._interval:
+            raise ValueError("Forcing checkpoint must lie on the model clock at or after initialization")
+        # Keep the original PBS stream. Reconnect a child to its own innovations
+        # at the absolute model tick, regardless of observation dates or ancestry.
+        self._rng = keyed_rng(seed, "pbs_forcing", origin.isoformat(), member)
+        ticks = elapsed // self._interval
+        while ticks and self._active.any():
+            chunk = min(ticks, 4096)
+            self._rng.standard_normal((chunk, len(VARIABLES)))
+            ticks -= chunk
         self._values = np.array(values, dtype=float, copy=True)
-        self._latent = self._values.copy()
-        self._latent[:, self._multipliers] = np.log(self._values[:, self._multipliers])
+        if self._values.ndim != 2 or self._values.shape[1] != len(VARIABLES):
+            raise ValueError("Expected one row of four forcing corrections per unit")
+        self._validate_values()
+
+    def _validate_values(self) -> None:
+        if not np.isfinite(self._values).all() or (self._values[:, 1::2] <= 0).any():
+            raise ValueError("Nonfinite forcing correction or nonpositive forcing multiplier")
 
     def at(self, timestamp) -> np.ndarray:
-        """Return corrections at a model time, advancing any intervening ticks."""
+        """Advance to a model time using the same physical state as a checkpoint."""
         time = pd.Timestamp(timestamp)
         delta = time - self._time
         if pd.isna(delta) or delta < pd.Timedelta(0) or delta % self._interval:
-            raise ValueError("Forcing times must advance on the smoothing window's model clock")
-        if delta and self._active.any():
-            state = self._latent[:, self._active]
+            raise ValueError("Forcing times must advance on the model clock")
+        if self._active.any():
             for _ in range(delta // self._interval):
+                state = self._values.copy()
+                state[:, self._multipliers] = np.log(state[:, self._multipliers])
                 z = self._rng.standard_normal(len(VARIABLES))[self._active]
-                state = self._mean + self._rho * (state - self._mean) + self._noise * z
-            self._latent[:, self._active] = state
-            self._values[:, self._active] = state
-            self._values[:, self._multipliers] = np.exp(self._latent[:, self._multipliers])
-            if not np.isfinite(self._values).all() or (self._values[:, self._multipliers] <= 0).any():
-                raise ValueError("Nonfinite forcing correction or nonpositive forcing multiplier")
+                departure = state[:, self._active] - self._mean
+                state[:, self._active] = self._mean + self._rho * departure + self._noise * z
+                state[:, self._multipliers] = np.exp(state[:, self._multipliers])
+                self._values = state
+            self._validate_values()
         self._time = time
         return self._values.copy()

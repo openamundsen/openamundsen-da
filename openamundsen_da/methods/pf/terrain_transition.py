@@ -10,6 +10,7 @@ import pandas as pd
 
 from openamundsen_da.core.constants import MEMBER_SOURCE_POINTER, RESTART_BLOCK, RESTART_STATE_PATTERN, STATE_DEFAULT_NAME
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.forcing_persistence import pf_forcing_mode
 from openamundsen_da.core.runner import _resolve_state_file
 from openamundsen_da.core.terrain_forcing import (
     FORCING_FILENAME, TERMINAL_FORCING_FILENAME, active_unit_ids,
@@ -41,7 +42,7 @@ def transition_inputs(setup: Path, prev_step: Path, next_step: Path, da: dict) -
     members = [name for name in checkpoints if name != "open_loop"]
     files = [find_project_yaml(project), find_step_yaml(next_step), *checkpoints.values()]
     forcing_filename = FORCING_FILENAME
-    if "random_walk" in da:
+    if pf_forcing_mode(da):
         forcing_filename = TERMINAL_FORCING_FILENAME
         files.append(find_step_yaml(prev_step))
     files.extend(prior_root(prev_step) / member / forcing_filename for member in members)
@@ -103,7 +104,7 @@ def inherit_forcing_particles(
         units = [1]
         lineage = _domain_parents(prev_step, members, checkpoints)
 
-    if "random_walk" in da:
+    if pf_forcing_mode(da):
         previous_end = pd.Timestamp(_read_yaml_file(find_step_yaml(prev_step))["end_date"])
         priors = {
             name: read_terminal_forcing(prior_root(prev_step) / name, units, previous_end)
