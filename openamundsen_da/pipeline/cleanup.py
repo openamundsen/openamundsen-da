@@ -56,6 +56,7 @@ from openamundsen_da.util.runtime_generation import (
 )
 from openamundsen_da.util.da_events import load_assimilation_events
 from openamundsen_da.util.restart_state import validate_restart_state
+from openamundsen_da.util.verification_times import verification_consumers
 
 
 def _read_restart_config(project_dir: Path) -> dict:
@@ -580,6 +581,7 @@ def _retained_consumers_for_class(
     elif artifact_class == "member_grid":
         consumers = [project_dir / "results" / "grids" / "da_output_grids.nc"]
         consumers.extend(_optical_update_consumers(project_dir))
+        consumers.extend(verification_consumers(project_dir))
         support = project_dir / "results" / "grids" / "da_map_support.nc"
         if support.is_file():
             consumers.append(support)
@@ -606,6 +608,7 @@ def runtime_retained_consumers(project_dir: str | Path) -> tuple[Path, ...]:
         validate_render_completion(project_dir),
         *walk_forcing_files(project_dir),
         *_optical_update_consumers(project_dir),
+        *verification_consumers(project_dir),
     ]
     map_support = project_dir / "results" / "grids" / "da_map_support.nc"
     if map_support.is_file():
@@ -670,6 +673,8 @@ def _clean_runtime_generation(
             deleted_count=0,
         )
     consumers, consumer_inventory = runtime_consumer_validation_evidence(project_dir)
+    if set(verification_consumers(project_dir)).difference(consumers):
+        raise RuntimeError("Compact cleanup has no validated grid for a requested verification time")
     producers = _runtime_producer_manifests(project_dir)
     start_runtime_tree_cleanup(
         project_dir,

@@ -415,6 +415,38 @@ Notes:
   Observation time is matched to the unique nearest model timestep within half
   a timestep; ties and larger offsets are rejected.
 
+### Snow-presence probabilities at verification times
+
+A particle filter project can retain a probability grid at a verification
+time even when it assimilates no optical observation that day. For example,
+these are three Sentinel-2 acquisitions reserved for evaluation in Rofental:
+
+```yaml
+data_assimilation:
+  output:
+    verification:
+      snow_presence_probability:
+        times:
+          - '2023-04-18T10:05:59.024Z'
+          - '2023-05-03T10:10:21.024Z'
+          - '2023-06-25T10:16:01.025Z'
+```
+
+Supply the acquisition times with their UTC offsets. The framework matches
+each request to the nearest model timestep. Requests that match the same
+timestep share a grid. Omitting the option disables this output.
+
+The probability in each cell is the sum of the weights of members whose
+instantaneous snow depth exceeds the project's SCF depth threshold. The
+weights are those entering the propagation window containing the model time.
+The semi-distributed filter uses the weights of the cell's terrain unit.
+The output uses model-eligible cells. Apply the satellite's valid footprint
+when scoring the saved field. Verification times do not schedule DA updates.
+
+The NetCDF files under `results/verification/snow_presence_probability/`
+are retained in full and compact runs. The acquisition and model times allow
+the same grid to be paired with different classifications of an optical scene.
+
 ### Particle batch smoothing
 
 Set `data_assimilation.method: particle_batch_smoother` in a `run_mode: single`

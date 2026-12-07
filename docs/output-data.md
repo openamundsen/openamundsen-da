@@ -12,6 +12,11 @@ and the outputs for the configured method. For particle batch smoothing,
 `results/pbs/windows.json` indexes each window's daily grids, terminal weights,
 snow storage and figure report. See the [smoother output table]({{ site.baseurl }}{% link guides/configuration.md %}#particle-batch-smoothing).
 
+Particle filter projects can also request a gridded snow-presence probability
+at verification times. Each NetCDF contains one weighted ensemble probability
+field on the model grid at the matched model timestep. See [verification
+times and output configuration]({{ site.baseurl }}{% link guides/configuration.md %}#snow-presence-probabilities-at-verification-times).
+
 ## Run manifest
 
 `results/run_manifest.json` records configuration and input hashes, the

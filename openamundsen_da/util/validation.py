@@ -164,8 +164,8 @@ def _read_station_value_series(csv_path: Path, value_column: str) -> pd.Series:
     )
 
 
-def _validate_depth_output_time(
-    setup_cfg: dict, step_cfg: dict, step_start: datetime, event_time: datetime,
+def validate_depth_output_time(
+    setup_cfg: dict, step_cfg: dict, step_start: datetime, event_time: datetime, *, purpose: str = "Station transfer",
 ) -> None:
     """Check that the configured grid is written on this step's exact model timestamp."""
     from openamundsen.conf import _parse_end_date
@@ -173,14 +173,14 @@ def _validate_depth_output_time(
 
     model_cfg = merge_configs(setup_cfg, {}, step_cfg)
     grids = (model_cfg.get("output_data") or {}).get("grids") or {}
-    field = station_transfer_depth_output(grids)
+    field = station_transfer_depth_output(grids, purpose=purpose)
     if grids.get("format") == "geotiff" and (event_time.second or event_time.microsecond):
-        raise ValueError(f"GeoTIFF model grids cannot resolve a subminute station event at {event_time}")
+        raise ValueError(f"GeoTIFF model grids cannot resolve a subminute event at {event_time} ({purpose})")
     timestep = parse_model_timestep(model_cfg["timestep"])
     end_date = _parse_end_date(model_cfg["end_date"], model_cfg["timestep"])
     dates = pd.date_range(step_start, end_date, freq=timestep)
     if event_time not in dates:
-        raise ValueError(f"Station transfer time {event_time} is outside the step's model timestamps")
+        raise ValueError(f"{purpose} time {event_time} is outside the step's model timestamps")
     if "dates" in field:
         outputs = pd.DatetimeIndex(pd.to_datetime(field["dates"]))
     elif "freq" in field:
@@ -191,7 +191,7 @@ def _validate_depth_output_time(
     else:
         return
     if event_time not in outputs:
-        raise ValueError(f"Station transfer requires snowdepth_instantaneous at {event_time}, outside its output schedule")
+        raise ValueError(f"{purpose} requires snowdepth_instantaneous at {event_time}, outside its output schedule")
 
 
 def _validate_station_event_time_support(
@@ -246,7 +246,7 @@ def _validate_station_event_time_support(
         transfer = station_cfg.transfer if event.variable == "station_hs" else None
         if transfer is not None:
             try:
-                _validate_depth_output_time(setup_cfg, step_cfg, step_start, event_time)
+                validate_depth_output_time(setup_cfg, step_cfg, step_start, event_time)
             except (KeyError, ValueError, TypeError) as exc:
                 errors.append(f"{step.name}: {exc}")
                 continue

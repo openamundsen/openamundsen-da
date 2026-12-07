@@ -56,6 +56,7 @@ from openamundsen_da.terrain_units import (
 )
 from openamundsen_da.util.perf_monitor import PerfMonitorConfig, capture_perf_snapshot
 from openamundsen_da.util.retention import validate_retained_consumers
+from openamundsen_da.util.verification_times import verification_consumers
 
 
 PREPARATION_SCHEMA_VERSION = 2
@@ -336,6 +337,7 @@ def _required_run_outputs(config: ProjectConfiguration) -> tuple[Path | None, Pa
             ))
     else:
         required.extend([compact, benchmark])
+        required.extend(verification_consumers(config.project_dir))
     missing = [path for path in required if not path.is_file()]
     if missing:
         raise ProjectRunError("Required run output(s) missing: " + ", ".join(str(path) for path in missing))
