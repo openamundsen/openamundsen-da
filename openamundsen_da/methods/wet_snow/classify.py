@@ -35,7 +35,8 @@ from openamundsen_da.io.model_grids import (
 from openamundsen_da.util.parallel import pick_max_workers, run_tasks_with_pool
 from openamundsen_da.util.storage_policy import PERCENT_UINT8_NODATA, percent_to_uint8_nodata
 
-_RHO_WATER_DEFAULT = 1000.0  # kg m-3
+DEFAULT_WATER_DENSITY_KG_M3 = 1000.0  # kg m-3
+DEFAULT_MIN_DEPTH_MM = 5.0
 _MASK_NODATA = np.uint8(255)
 _FRACTION_NODATA = float(PERCENT_UINT8_NODATA)
 CLASSIFICATION_METHOD_FRACTION = "liquid_water_fraction"
@@ -145,6 +146,54 @@ def _read_sum_lwc(layers: Sequence[np.ndarray]) -> np.ndarray:
     return total
 
 
+def classify_wet_snow_arrays(
+    depth: np.ndarray, lw_arrays: Sequence[np.ndarray], *, depth_nodata: float | None,
+    threshold_frac: float, classification_method: str, liquid_water_amount_threshold_mm: float,
+    rho_water: float = DEFAULT_WATER_DENSITY_KG_M3, min_depth_m: float = DEFAULT_MIN_DEPTH_MM / 1000,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Classify instantaneous snow states, returning wet/dry/nodata and volumetric LWC."""
+    depth = np.asarray(depth, dtype=np.float32)
+
+    # True nodata: invalid depth values (outside grid or flagged nodata).
+    depth_invalid = ~np.isfinite(depth)
+    if depth_nodata is not None:
+        depth_invalid |= depth == depth_nodata
+
+    # Within the model domain, we distinguish shallow/no-snow from deeper snow.
+    depth_valid = ~depth_invalid
+    deep = depth_valid & (depth > min_depth_m)
+
+    # For theta computation we only use "deep" pixels. Shallow/no-snow pixels
+    # are treated as non-wet AOI (dry) but are excluded from the ratio.
+    depth_theta = np.where(deep, depth, np.nan)
+
+    # Sum LWC layers. Missing LWC is interpreted as zero (dry) where depth is
+    # valid; only true outside-of-domain remains nodata.
+    lw_total = _read_sum_lwc(lw_arrays)
+    lw_total = np.where(np.isfinite(lw_total), lw_total, 0.0)
+
+    denom = rho_water * depth_theta
+    theta = np.full(depth.shape, np.nan, dtype=np.float32)
+    valid_theta = np.isfinite(lw_total) & np.isfinite(denom)
+    np.divide(lw_total, denom, out=theta, where=valid_theta)
+
+    # Classification: nodata=255 (true missing), dry/land=0, wet=1.
+    wet_mask = np.full(depth.shape, _MASK_NODATA, dtype=np.uint8)
+    # All depth-valid pixels (shallow or deep) are considered land AOI by
+    # default and classified as non-wet (0).
+    wet_mask = np.where(depth_valid, 0, wet_mask)
+    # Among deep pixels, mark wet according to the configured model-side
+    # observation-operator method.
+    if classification_method == CLASSIFICATION_METHOD_FRACTION:
+        wet_mask = np.where(deep & (theta >= threshold_frac), 1, wet_mask)
+    elif classification_method == CLASSIFICATION_METHOD_AMOUNT:
+        wet_mask = np.where(deep & (lw_total >= float(liquid_water_amount_threshold_mm)), 1, wet_mask)
+    else:
+        raise ValueError(f"Unsupported wet-snow classification method: {classification_method!r}")
+
+    return wet_mask.astype(np.uint8), theta
+
+
 def _compute_fraction(
     depth_entry: DepthEntry,
     lw_arrays: Sequence[np.ndarray],
@@ -203,47 +252,12 @@ def _compute_fraction(
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    depth = depth_entry.data.astype(np.float32)
     profile = depth_entry.profile.copy()
-    depth_nodata = profile.get("nodata")
-
-    # True nodata: invalid depth values (outside grid or flagged nodata).
-    depth_invalid = ~np.isfinite(depth)
-    if depth_nodata is not None:
-        depth_invalid |= depth == depth_nodata
-
-    # Within the model domain, we distinguish shallow/no-snow from deeper snow.
-    depth_valid = ~depth_invalid
-    deep = depth_valid & (depth > min_depth_m)
-
-    # For theta computation we only use "deep" pixels. Shallow/no-snow pixels
-    # are treated as non-wet AOI (dry) but are excluded from the ratio.
-    depth_theta = np.where(deep, depth, np.nan)
-
-    # Sum LWC layers. Missing LWC is interpreted as zero (dry) where depth is
-    # valid; only true outside-of-domain remains nodata.
-    lw_total = _read_sum_lwc(lw_arrays)
-    lw_total = np.where(np.isfinite(lw_total), lw_total, 0.0)
-
-    denom = rho_water * depth_theta
-    theta = np.full(depth.shape, np.nan, dtype=np.float32)
-    valid_theta = np.isfinite(lw_total) & np.isfinite(denom)
-    np.divide(lw_total, denom, out=theta, where=valid_theta)
-
-    # Classification: nodata=255 (true missing), dry/land=0, wet=1.
-    wet_mask = np.full(depth.shape, _MASK_NODATA, dtype=np.uint8)
-    # All depth-valid pixels (shallow or deep) are considered land AOI by
-    # default and classified as non-wet (0).
-    wet_mask = np.where(depth_valid, 0, wet_mask)
-    # Among deep pixels, mark wet according to the configured model-side
-    # observation-operator method.
-    if classification_method == CLASSIFICATION_METHOD_FRACTION:
-        wet_mask = np.where(deep & (theta >= threshold_frac), 1, wet_mask)
-    elif classification_method == CLASSIFICATION_METHOD_AMOUNT:
-        wet_mask = np.where(deep & (lw_total >= float(liquid_water_amount_threshold_mm)), 1, wet_mask)
-    else:
-        raise ValueError(f"Unsupported wet-snow classification method: {classification_method!r}")
-
+    wet_mask, theta = classify_wet_snow_arrays(
+        depth_entry.data, lw_arrays, depth_nodata=profile.get("nodata"), threshold_frac=threshold_frac,
+        classification_method=classification_method, liquid_water_amount_threshold_mm=liquid_water_amount_threshold_mm,
+        rho_water=rho_water, min_depth_m=min_depth_m,
+    )
     mask_profile = profile.copy()
     mask_profile.update(driver="GTiff", dtype="uint8", count=1, nodata=int(_MASK_NODATA), compress="lzw")
 
@@ -456,8 +470,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fraction-prefix", default="lwc_fraction", help="Prefix for fraction outputs.")
     parser.add_argument("--write-fraction", action="store_true", help="Write fraction rasters (percent).")
     parser.add_argument("--overwrite", action="store_true", help="Overwrite existing outputs.")
-    parser.add_argument("--water-density", type=float, default=_RHO_WATER_DEFAULT, help="Water density (kg m-3).")
-    parser.add_argument("--min-depth-mm", type=float, default=5.0, help="Minimum snow depth (mm) to evaluate.")
+    parser.add_argument("--water-density", type=float, default=DEFAULT_WATER_DENSITY_KG_M3, help="Water density (kg m-3).")
+    parser.add_argument("--min-depth-mm", type=float, default=DEFAULT_MIN_DEPTH_MM, help="Minimum snow depth (mm) to evaluate.")
     return parser
 
 
@@ -537,8 +551,8 @@ def classify_step_wet_snow(
     fraction_prefix: str = "lwc_fraction",
     write_fraction: bool = False,
     overwrite: bool = False,
-    water_density: float = _RHO_WATER_DEFAULT,
-    min_depth_mm: float = 5.0,
+    water_density: float = DEFAULT_WATER_DENSITY_KG_M3,
+    min_depth_mm: float = DEFAULT_MIN_DEPTH_MM,
     max_workers: int | None = None,
 ) -> tuple[Path, ...]:
     """Classify wet-snow masks for a single step directory.

@@ -569,7 +569,7 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
     variables = _validate_events(project, resolved_project, errors=errors)
     da = project.get("data_assimilation") if isinstance(project.get("data_assimilation"), dict) else {}
     if isinstance(da.get("output"), dict) and "verification" in da["output"]:
-        from openamundsen_da.util.verification_times import matched_verification_times
+        from openamundsen_da.util.verification_times import WET_SNOW, matched_verification_times
 
         try:
             if matched_verification_times(project, setup):
@@ -577,6 +577,14 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
 
                 optical_model_operator(resolved_project)
                 station_transfer_depth_output(grids, purpose="Snow-presence verification")
+            if matched_verification_times(project, setup, field=WET_SNOW):
+                from openamundsen_da.benchmark.verification_probability import wet_snow_operator_attrs
+                from openamundsen_da.util.station_transfer_config import instantaneous_grid_output
+
+                wet_snow_operator_attrs(resolved_project)
+                station_transfer_depth_output(grids, purpose="Wet-snow verification")
+                instantaneous_grid_output(grids, name="liquid_water_content_instantaneous",
+                                          variable="snow.liquid_water_content", purpose="Wet-snow verification")
         except ValueError as exc:
             errors.append(str(exc))
     benchmark = da.get("benchmark")

@@ -126,7 +126,7 @@ from openamundsen_da.pipeline.cleanup import (
     record_runtime_cleanup_authority,
 )
 from openamundsen_da.util.validation import validate_assimilation_requirements
-from openamundsen_da.util.verification_times import verification_windows
+from openamundsen_da.util.verification_times import project_verification_windows
 from openamundsen_da.util.run_mode import ensure_run_mode
 from openamundsen_da.util.station_da import is_station_variable
 from openamundsen_da.util.runtime_generation import (
@@ -653,7 +653,7 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
     if not steps:
         raise FileNotFoundError(f"No steps found under {cfg.project_dir}")
     logger.info("Discovered {} step(s) for project {}", len(steps), cfg.project_dir.name)
-    verification = verification_windows(project_config, steps)
+    verification = project_verification_windows(project_config, steps)
     workers = pick_max_workers(cfg.max_workers)
 
     # Ensure first step has its prior ensemble (project/meteo is required)
@@ -887,11 +887,12 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
         if step_dir in verification:
             from openamundsen_da.benchmark.verification_probability import write_verification_probability
 
-            for model_time, observation_times in verification[step_dir].items():
-                write_verification_probability(
-                    setup_dir=cfg.setup_dir, project_dir=cfg.project_dir, step_dir=step_dir,
-                    model_time=model_time, observation_times=observation_times,
-                )
+            for field, matches in verification[step_dir].items():
+                for model_time, observation_times in matches.items():
+                    write_verification_probability(
+                        setup_dir=cfg.setup_dir, project_dir=cfg.project_dir, step_dir=step_dir,
+                        model_time=model_time, observation_times=observation_times, field=field,
+                    )
         forcing_accounting = pending_storage_accounting.pop(step_name, None)
         if forcing_accounting is None:
             raise RuntimeError(

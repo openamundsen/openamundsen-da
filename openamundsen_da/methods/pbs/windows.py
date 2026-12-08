@@ -1,6 +1,7 @@
 """Fixed-interval smoothing windows on the project model clock."""
 
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 
@@ -9,6 +10,10 @@ from openamundsen_da.methods.daily_aoi_series import step_start_end
 from openamundsen_da.observer.fraction_obs import build_obs_candidate_paths
 from openamundsen_da.util.observation_time import load_model_clock_config, match_observation_to_model_time
 from openamundsen_da.util.station_da import is_station_variable
+
+
+def window_root(project_dir: Path) -> Path:
+    return project_dir / "results" / "pbs"
 
 
 def water_year_start(options: dict) -> tuple[int, int] | None:

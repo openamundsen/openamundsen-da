@@ -56,6 +56,72 @@ stream identifies acquisitions rejected throughout the domain.
 
 ROI scalar ensemble panels and fraction envelopes require a single weight for each whole-domain member. The semi-distributed renderer omits those panels and tables. Use terrain-unit satellite diagnostics and the spatial probability maps for local comparisons.
 
+### Brier skill on withheld spring scenes
+
+For each withheld acquisition, compare the modeled probability of snow with the
+binary satellite snow classification on the same valid pixels for assimilation
+and its matched ensemble open loop. Retain the raw Brier score of each run
+and the number of paired pixels. Lower scores indicate smaller probability errors.
+
+Run the comparison separately for each winter and DA project:
+
+```bash
+openamundsen-da benchmark withheld DA_PROJECT --variable scf \
+  --open-loop OL_PROJECT \
+  --reference withheld-optical-reference.nc \
+  --requests withheld-optical-output-request.csv \
+  --winter 2022_2023 --out-dir OUTPUT
+```
+
+The request CSV identifies the cohort by `winter` and lists `source_id`,
+`observation_time_utc`, `model_time_local`, `model_time_utc` and
+`snow_depth_gt_m` for each acquisition. The reference NetCDF supplies
+`mean_fsc` and `valid_area` in percent on `(time, y, x)`, the spatial
+`eligible` mask and `source_id` for each UTC acquisition time. Use the same
+model-grid coordinates and CRS for the reference and both ensembles.
+Both completed projects must retain their probability grids at those times.
+Match the initial ensemble, spatial mode and forcing evolution law. A PF
+that redraws forcing at observation boundaries needs a different reference
+design from the continuous open loop used by this command. For PBS, select
+scenes in the initial smoothing window. Later windows draw new forcing
+corrections. In Rofental, one project and one smoothing window cover each winter.
+The scene table records both raw scores. The winter
+table gives relative skill for each optical threshold combination. The map
+gives the absolute reduction in mean Brier score and the valid scene count
+per cell.
+
+For the Rofental spring comparison, give the April, May and June acquisitions
+equal weight. Average each run's three scene scores, then compute
+`1 - mean_da / mean_open_loop`. A value of 0.25 means assimilation reduced
+the mean Brier score by 25%. A negative value means the open loop performed
+better. A zero open-loop mean leaves relative skill undefined.
+
+Report the filter and smoother separately. The filter represents the ensemble
+propagated into each withheld date. The smoother reconstructs that date using
+observations from throughout its smoothing window.
+
+### Brier skill on withheld radar scenes
+
+Use `--variable wet_snow` to score wet-snow presence. The DA project’s
+`obs.wetsnow` configuration supplies the radar rasters, acquisition metadata
+and product classes. Provide the acquisition request CSV and omit the optical
+reference NetCDF:
+
+```bash
+openamundsen-da benchmark withheld DA_PROJECT --variable wet_snow \
+  --open-loop OL_PROJECT --requests withheld-radar.csv \
+  --winter 2022_2023 --out-dir RADAR_OUTPUT
+```
+
+The benchmark samples the categorical radar map at each model-cell center
+using nearest-neighbor reprojection. This preserves the observed wet/non-wet
+class when the radar and model grids differ in resolution. A valid wet radar
+cell scores as 1, a valid non-wet cell as 0. Unobserved
+cells are excluded. Compare both ensembles on the same valid footprint.
+This is a spatial check of where wet snow occurs. The scene and winter tables
+use the same scoring convention as the optical comparison. Reserve the entire
+radar acquisition if it can also supply a wet-snow-line altitude update.
+
 ## 1. Read the log first
 
 Before interpreting plots, confirm that the run actually completed cleanly by checking the

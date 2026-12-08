@@ -115,6 +115,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Replace an existing wet-snow summary for this project.",
     )
 
+    benchmark = commands.add_parser("benchmark", help="Evaluate matched project outputs")
+    evaluations = benchmark.add_subparsers(dest="benchmark_command", required=True)
+    withheld = _project_leaf(evaluations, "withheld", help_text="Score reserved observations against a matched ensemble open loop")
+    withheld.add_argument("--variable", required=True, choices=("scf", "wet_snow"), help="Observation variable to verify.")
+    withheld.add_argument("--open-loop", required=True, type=Path, help="Matched ensemble_open_loop project directory.")
+    withheld.add_argument("--reference", type=Path, help="Required for scf: optical FSC, valid-area and eligibility NetCDF on the model grid.")
+    withheld.add_argument("--requests", required=True, type=Path, help="CSV identifying reserved acquisitions and matched model times by winter.")
+    withheld.add_argument("--winter", required=True, help="Winter identifier to select from the request CSV.")
+    withheld.add_argument("--out-dir", required=True, type=Path, help="New or empty destination directory for paired score tables and maps.")
+
     prepare = _project_leaf(commands, "prepare", help_text="Prepare deterministic project steps and observations")
     prepare.add_argument(
         "--overwrite",
@@ -392,6 +402,11 @@ def _dispatch_subdomains(args: argparse.Namespace) -> object:
 
 
 def _dispatch(args: argparse.Namespace) -> object:
+    if args.command == "benchmark":
+        from openamundsen_da.benchmark.withheld import score_withheld
+
+        return score_withheld(args.project_dir, variable=args.variable, open_loop=args.open_loop, reference=args.reference,
+                                      requests=args.requests, winter=args.winter, out_dir=args.out_dir)
     if args.command == "observations":
         from openamundsen_da.observations import preprocess_snow_cover, preprocess_wet_snow
 
@@ -435,6 +450,7 @@ def main(argv: list[str] | None = None) -> int:
         for value in (
             args.command,
             getattr(args, "observation_command", None),
+            getattr(args, "benchmark_command", None),
             getattr(args, "subdomain_command", None),
             getattr(args, "model_command", None),
         )

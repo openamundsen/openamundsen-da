@@ -560,3 +560,24 @@ def test_optical_verification_validates_depth_operator_and_source(tmp_path):
     path.write_text(path.read_text().replace("method: depth_threshold", "method: logistic"))
     with pytest.raises(ProjectValidationError, match="depth_threshold"):
         load_project_configuration(project_dir)
+
+
+def test_wet_verification_requires_wet_operator_and_instantaneous_liquid_water(tmp_path):
+    project_dir = _write_valid_project(tmp_path)
+    path = project_dir / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  output:",
+        "  output:\n    verification:\n      wet_snow_probability:\n"
+        "        times: ['2023-04-26T10:05:59.024Z']",
+    ))
+    setup = project_dir.parent.parent / "alpine.yml"
+    setup.write_text("timezone: 1\ntimestep: 3h\n" + setup.read_text().replace(
+        "    format: netcdf", "    format: netcdf\n    variables:\n"
+        "      - {name: snowdepth_instantaneous, var: snow.depth}"))
+    with pytest.raises(ProjectValidationError, match="data_assimilation.wet_snow"):
+        load_project_configuration(project_dir)
+    path.write_text(path.read_text().replace("  output:", "  wet_snow: {classification_threshold_percent: 0.4}\n  output:"))
+    with pytest.raises(ProjectValidationError, match="liquid_water_content_instantaneous"):
+        load_project_configuration(project_dir)
+    setup.write_text(setup.read_text() + "      - {name: liquid_water_content_instantaneous, var: snow.liquid_water_content}\n")
+    assert load_project_configuration(project_dir).project_dir == project_dir

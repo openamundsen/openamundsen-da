@@ -43,6 +43,14 @@ class ModelGridFormat(str, Enum):
     NETCDF = "netcdf"
 
 
+def configured_snow_layer_count(config: dict) -> int:
+    """Return openAMUNDSEN's snow-layer count for the selected snow scheme."""
+    snow = config.get("snow") or {}
+    if str(snow.get("model") or "multilayer").lower() == "cryolayers":
+        return 4
+    return max(1, len(snow.get("min_thickness") or [0.1, 0.2, 0.4]))
+
+
 def configured_model_grid_format(setup_dir: str | Path) -> ModelGridFormat:
     """Read the required model-grid format from canonical setup YAML."""
     setup_yaml = find_setup_yaml(Path(setup_dir))
@@ -285,6 +293,7 @@ __all__ = [
     "ModelGridReader",
     "NetCdfGridReader",
     "configured_model_grid_format",
+    "configured_snow_layer_count",
     "model_grid_reader",
     "resolve_model_grid_slice",
 ]
