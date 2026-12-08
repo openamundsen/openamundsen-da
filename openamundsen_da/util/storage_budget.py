@@ -31,6 +31,7 @@ from openamundsen_da.io.paths import (
     read_step_config,
 )
 from openamundsen_da.pipeline.project_skeleton import plan_project_steps
+from openamundsen_da.util.observation_time import parse_model_timestep
 from openamundsen_da.util.roi_grid import resolve_setup_grid_spec
 from openamundsen_da.util.source_catalog import SourceCatalog
 
@@ -225,9 +226,18 @@ def estimate_step_forcing_bytes(
     end: datetime,
     ensemble_size: int,
     source_catalog: SourceCatalog | None = None,
+    model_timestep: pd.Timedelta | None = None,
 ) -> int:
     """Estimate generated forcing bytes from source size and temporal coverage."""
     meteo_dir = Path(meteo_dir)
+    if ensemble_size < 1 or end < start:
+        raise ValueError("Invalid forcing estimate inputs")
+    if model_timestep == pd.Timedelta(days=1):
+        # Native daily aggregation may consume station rows through the next midnight.
+        end = (pd.Timestamp(end) + model_timestep).normalize()
+    elif model_timestep is not None:
+        # Include the left edge needed to infer station cadence in short windows.
+        start = start - model_timestep
     if source_catalog is not None:
         return source_catalog.estimate_step_forcing_bytes(
             meteo_dir,
@@ -235,8 +245,6 @@ def estimate_step_forcing_bytes(
             end=end,
             ensemble_size=ensemble_size,
         )
-    if ensemble_size < 1 or end < start:
-        raise ValueError("Invalid forcing estimate inputs")
     station_files = sorted(
         path for path in meteo_dir.glob("*.csv") if path.name != "stations.csv" and path.is_file()
     )
@@ -1168,16 +1176,26 @@ def estimate_project_storage_components(
         raise ValueError(f"Invalid output retention in {project_yaml}: {retention!r}")
     compact = retention == "compact"
 
-    forcing_expected = sum(
-        estimate_step_forcing_bytes(
+    forcing_expected = 0
+    for step, start, end in steps:
+        # Pristine leaves use virtual steps. Materialized steps may override the
+        # project or setup timestep, as they do in the model configuration.
+        step_cfg = {}
+        if step.is_dir():
+            try:
+                step_cfg = read_step_config(step)
+            except (FileNotFoundError, YAMLError):
+                # storage_project_steps already checked any preparation or runtime authority.
+                pass
+        forcing_timestep = step_cfg.get("timestep") or project_cfg.get("timestep") or model_timestep
+        forcing_expected += estimate_step_forcing_bytes(
             setup_dir / "meteo",
             start=start,
             end=end,
             ensemble_size=ensemble_size,
             source_catalog=source_catalog,
+            model_timestep=parse_model_timestep(forcing_timestep),
         )
-        for _step, start, end in steps
-    )
     forcing_existing = _owned_file_bytes(
         [
             path

@@ -47,7 +47,7 @@ class StationAssimilationConfig:
     metadata_path: Path
     default_station_uncertainty_pct: float
     min_station_uncertainty_pct: float
-    single_station_factor: float
+    single_station_factor: float | None
     transfer: StationTransferConfig | None = None
 
 
@@ -367,7 +367,9 @@ def load_station_assimilation_config(setup_dir: Path, project_dir: Path) -> Stat
 
     default_pct = _read_required_float("default_station_uncertainty_pct")
     min_pct = _read_required_float("min_station_uncertainty_pct")
-    single_station_factor = _read_required_float("single_station_factor")
+    single_station_factor = None
+    if da_cfg.get("method") != "ensemble_open_loop" or "single_station_factor" in station_cfg:
+        single_station_factor = _read_required_float("single_station_factor")
 
     if default_pct < min_pct:
         raise ValueError(

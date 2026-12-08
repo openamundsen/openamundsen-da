@@ -180,7 +180,7 @@ def project_scientific_input_inventory(
                     for path in recursive_files(setup_path(section["dir"]))
                     if path.resolve() not in {item.resolve() for item in generated_roi_paths}
                 )
-    if (config.project.get("data_assimilation") or {}).get("method") == "particle_batch_smoother":
+    if (config.project.get("data_assimilation") or {}).get("method") in ("particle_batch_smoother", "ensemble_open_loop"):
         # The prior builder always reads the shared setup/meteo station files.
         scientific_roots.add(config.setup_dir / "meteo")
         files.extend(recursive_files(config.setup_dir / "meteo"))

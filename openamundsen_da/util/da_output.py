@@ -33,7 +33,7 @@ from openamundsen_da.util.storage_policy import (
     da_summary_grid_scale_factor,
     da_summary_netcdf_encoding,
 )
-from openamundsen_da.util.terrain_weights import member_weight_grids, uses_terrain_weights
+from openamundsen_da.util.terrain_weights import member_weight_grids
 from openamundsen_da.methods.pf.weights import load_prior_weights
 from openamundsen_da.util.atomic import durable_replace
 
@@ -427,7 +427,7 @@ def _build_da_output_dataset(
             arr_var = np.where(arr_var < 0, 0.0, arr_var)
             arr_std = np.sqrt(arr_var)
             arr_ol = _as_nan_array(da_ol)
-            # DA increment is posterior ensemble mean minus open-loop baseline.
+            # Propagation departure from the deterministic control.
             arr_inc = arr_mean - arr_ol
             analysis = _analysis_arrays(
                 var_name=var_name,
@@ -444,12 +444,12 @@ def _build_da_output_dataset(
             base_attrs = dict(da_ol.attrs) if da_ol.attrs is not None else {}
             created_names: list[str] = []
             metric_specs = {
-                "open_loop": (arr_ol, "Open-loop baseline output (no assimilation)"),
-                "ens_mean": (arr_mean, "PF-weighted propagation ensemble mean"),
-                "ens_std": (arr_std, "PF-weighted propagation ensemble standard deviation"),
-                "ens_min": (arr_min, "Posterior ensemble minimum"),
-                "ens_max": (arr_max, "Posterior ensemble maximum"),
-                "increment": (arr_inc, "Posterior ensemble mean minus open-loop baseline"),
+                "open_loop": (arr_ol, "Deterministic control without assimilation"),
+                "ens_mean": (arr_mean, "Weighted propagation ensemble mean"),
+                "ens_std": (arr_std, "Weighted propagation ensemble standard deviation"),
+                "ens_min": (arr_min, "Propagation ensemble minimum"),
+                "ens_max": (arr_max, "Propagation ensemble maximum"),
+                "increment": (arr_inc, "Propagation ensemble mean minus deterministic control"),
             }
             for metric_name in _DEFAULT_SUMMARY_METRICS:
                 if metric_name not in metrics:
@@ -755,7 +755,9 @@ def _build_project_da_output_dataset(step_dirs: Sequence[Path]) -> xr.Dataset | 
         except Exception as exc:
             logger.warning("Analysis increment fields skipped: could not infer project directory from {} ({})", step_dirs[0], exc)
     events = _load_project_assimilation_events(project_dir) if project_dir is not None else []
-    grid_metrics = _configured_grid_metrics(project_dir)
+    project_cfg = (_read_yaml_file(find_project_yaml(project_dir)) or {}) if project_dir else {}
+    da = project_cfg.get("data_assimilation") or {}
+    grid_metrics = configured_compact_grid_metrics(project_cfg)
 
     for step_dir in step_dirs:
         prior_root = Path(step_dir) / "ensembles" / "prior"
@@ -765,7 +767,7 @@ def _build_project_da_output_dataset(step_dirs: Sequence[Path]) -> xr.Dataset | 
             for p in sorted(prior_root.glob("member_*"))
             if p.is_dir()
         ]
-        if project_dir and uses_terrain_weights(project_dir):
+        if da.get("spatial_mode") == "semi_distributed":
             members = [_member_id_from_output_nc(path) for path in member_ncs]
             propagation_weights = member_weight_grids(step_dir, members, posterior=False)
             analysis_weights = {}
@@ -797,6 +799,8 @@ def _build_project_da_output_dataset(step_dirs: Sequence[Path]) -> xr.Dataset | 
         return None
 
     combined = _combine_step_summaries(step_summaries)
+    if da.get("method") == "ensemble_open_loop":
+        combined.attrs["source_member_weighting"] = "uniform_no_assimilation"
     combined.attrs.update(
         {
             "source_step_count": str(len(step_summaries)),

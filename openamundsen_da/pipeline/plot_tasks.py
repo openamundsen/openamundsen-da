@@ -11,7 +11,7 @@ from typing import Callable, List
 from loguru import logger
 
 from openamundsen_da.core.env import _read_yaml_file
-from openamundsen_da.io.paths import list_station_files_forcing, project_ensemble_forcing_path
+from openamundsen_da.io.paths import find_project_yaml, list_station_files_forcing, project_ensemble_forcing_path
 from openamundsen_da.util.forcing_output import uses_model_side_forcing
 from openamundsen_da.util.retention import active_retention_generation
 from openamundsen_da.methods.viz.maps import project_maps_enabled, render_project_maps
@@ -313,6 +313,8 @@ def build_post_run_plot_tasks(
     include_fraction_overlay: bool = True,
 ) -> List[PlotTask]:
     """Build final project-level plot tasks executed after the run completes."""
+    da = (_read_yaml_file(find_project_yaml(cfg.project_dir)) or {}).get("data_assimilation") or {}
+    reference = da.get("method") == "ensemble_open_loop"
     plot_tasks: List[PlotTask] = []
     forcing_steps = steps
     generation = active_retention_generation(cfg.project_dir)
@@ -369,8 +371,10 @@ def build_post_run_plot_tasks(
             },
         )
     )
-    if include_fraction_overlay:
+    if include_fraction_overlay and (not reference or (cfg.project_dir / "plots.yml").is_file()):
         plot_tasks.append(build_fraction_overlay_task(cfg))
+    if reference:
+        return plot_tasks
     weights_csvs: List[Path] = []
     for step_dir in steps:
         assim_dir = Path(step_dir) / "assim"

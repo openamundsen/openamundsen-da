@@ -97,6 +97,7 @@ def _validate_station_identity_contract(
     setup_cfg: dict,
     obs_dir: Path,
     metadata_path: Path,
+    include_da_stations: bool = True,
 ) -> list[str]:
     """Return errors for active station IDs lacking observations or model points."""
 
@@ -117,7 +118,7 @@ def _validate_station_identity_contract(
     active_ids = {
         str(station_id)
         for station_id, row in metadata.iterrows()
-        if bool(row.get("use_for_da", True)) or bool(row.get("use_for_benchmark", True))
+        if bool(row.get("use_for_benchmark", True)) or (include_da_stations and bool(row.get("use_for_da", True)))
     }
     if not active_ids:
         return []
@@ -409,6 +410,7 @@ def validate_assimilation_requirements(
                             setup_cfg=proj_cfg,
                             obs_dir=station_cfg.obs_dir,
                             metadata_path=station_cfg.metadata_path,
+                            include_da_stations=da_cfg.get("method") != "ensemble_open_loop",
                         )
                     )
                     errors.extend(

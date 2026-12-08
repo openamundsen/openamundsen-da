@@ -128,6 +128,11 @@ def load_benchmark_config(project_dir: Path) -> BenchmarkConfig:
     )
 
 
+def project_benchmark_enabled(da: dict) -> bool:
+    """Open-loop ensembles can run without observations or request independent benchmarks."""
+    return da.get("method") != "ensemble_open_loop" or bool((da.get("benchmark") or {}).get("independent_variables"))
+
+
 def automatic_benchmark_variables(project_dir: Path) -> list[str]:
     variables = sorted({ev.variable for ev in load_assimilation_events(project_dir)})
     return [_normalize_variable(v) for v in variables]

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
-from openamundsen_da.planner.validation import project_event_rows
+from openamundsen_da.planner.validation import project_event_rows, requires_assimilation_events
 from openamundsen_da.io.paths import find_project_yaml
 from openamundsen_da.observer.fraction_obs import resolve_obs_product_tag
 from openamundsen_da.util.observation_time import parse_utc_timestamp
@@ -60,7 +60,7 @@ def load_assimilation_events(project_dir: Path) -> list[AssimilationEvent]:
     if not isinstance(da_cfg, dict):
         raise ValueError(f"Missing required configuration key: {project_yaml} -> data_assimilation")
     raw_events = project_event_rows(project_dir, cfg)
-    if not isinstance(raw_events, list) or (not raw_events and da_cfg.get("method") != "particle_batch_smoother"):
+    if not isinstance(raw_events, list) or (not raw_events and requires_assimilation_events(da_cfg)):
         raise ValueError(f"No assimilation_events found in {project_yaml}")
 
     for idx, entry in enumerate(raw_events, start=1):

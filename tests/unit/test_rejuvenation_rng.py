@@ -48,6 +48,7 @@ def _prepare_project(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     _write_yaml(step_2 / "step_02.yml", {"start_date": "2023-01-03", "end_date": "2023-01-03 23:00:00"})
     meteo = setup / "meteo"
     meteo.mkdir(parents=True)
+    (setup / "domain.yml").write_text("timestep: h\n")
     pd.DataFrame({"id": ["station_a"]}).to_csv(meteo / "stations.csv", index=False)
     pd.DataFrame(
         {

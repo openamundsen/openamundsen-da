@@ -18,6 +18,7 @@ from openamundsen_da.io.paths import (
     project_ensemble_forcing_path,
 )
 from openamundsen_da.util.atomic import durable_replace
+from openamundsen_da.util.meteo import consumed_station_values, station_aggregation_clock
 from openamundsen_da.util.ts import collapse_duplicates
 from openamundsen_da.util.yaml_utils import read_yaml_mapping
 
@@ -71,7 +72,7 @@ def _reference_meteo_dir(step_dir: Path) -> Path:
     raise FileNotFoundError(f"No member forcing found in {step_dir}")
 
 
-def _schema(steps: list[Path]) -> tuple[list[str], list[str], pd.DatetimeIndex]:
+def _schema(steps: list[Path], clocks) -> tuple[list[str], list[str], pd.DatetimeIndex]:
     stations: set[str] = set()
     variables: set[str] = set()
     times: set[pd.Timestamp] = set()
@@ -82,7 +83,8 @@ def _schema(steps: list[Path]) -> tuple[list[str], list[str], pd.DatetimeIndex]:
                 continue
             stations.add(path.stem)
             index, frame = _read_forcing_csv(path)
-            times.update(pd.Timestamp(value) for value in index)
+            frame.index = index
+            times.update(consumed_station_values(frame, clocks[step]).index)
             variables.update(str(column) for column in frame.columns)
     if not stations or not variables or not times:
         raise ValueError("Forcing output schema is empty")
@@ -147,6 +149,7 @@ def _validate_source_completeness(steps: list[Path]) -> None:
 
 def _collapsed_forcing_frame(
     steps: list[Path],
+    clocks,
     *,
     member: str,
     station: str,
@@ -162,7 +165,7 @@ def _collapsed_forcing_frame(
             continue
         index, frame = _read_forcing_csv(path)
         frame.index = index
-        frames.append(frame)
+        frames.append(consumed_station_values(frame, clocks[step]))
     if not frames:
         return pd.DataFrame()
     return collapse_duplicates(pd.concat(frames, axis=0))
@@ -176,7 +179,8 @@ def validate_project_ensemble_forcing(
     """Validate the retained all-member forcing NetCDF contract."""
     project_dir = Path(project_dir).resolve()
     steps = list_steps_sorted(project_dir)
-    station_names, variable_names, times = _schema(steps)
+    clocks = {step: station_aggregation_clock(step) for step in steps}
+    station_names, variable_names, times = _schema(steps, clocks)
     member_names = _member_names(steps)
     path = Path(output_nc) if output_nc is not None else project_ensemble_forcing_path(project_dir)
     with netCDF4.Dataset(path) as dataset:
@@ -203,7 +207,7 @@ def validate_project_ensemble_forcing(
         for member_idx, member in enumerate(member_names):
             for station_idx, station in enumerate(station_names):
                 expected = _collapsed_forcing_frame(
-                    steps,
+                    steps, clocks,
                     member=member,
                     station=station,
                 ).reindex(retained_times)
@@ -260,7 +264,8 @@ def write_project_ensemble_forcing(
     steps = list_steps_sorted(project_dir)
     if not steps:
         raise FileNotFoundError(f"No steps found under {project_dir}")
-    station_names, variable_names, times = _schema(steps)
+    clocks = {step: station_aggregation_clock(step) for step in steps}
+    station_names, variable_names, times = _schema(steps, clocks)
     member_names = _member_names(steps)
     _validate_source_completeness(steps)
     output = Path(output_nc) if output_nc is not None else project_ensemble_forcing_path(project_dir)
@@ -311,7 +316,7 @@ def write_project_ensemble_forcing(
             for member_name, member_idx in member_lookup.items():
                 for station, station_idx in station_lookup.items():
                     frame = _collapsed_forcing_frame(
-                        steps,
+                        steps, clocks,
                         member=member_name,
                         station=station,
                     )

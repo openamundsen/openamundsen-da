@@ -24,6 +24,7 @@ class ProjectTiming:
     end: datetime
     timestep: timedelta
     batch: bool
+    ensemble_open_loop: bool = False
 
     @classmethod
     def from_config(cls, project, setup):
@@ -37,6 +38,7 @@ class ProjectTiming:
         return cls(
             start=start, end=end, timestep=parse_model_timestep(setup.get("timestep")),
             batch=da.get("method") == "particle_batch_smoother",
+            ensemble_open_loop=da.get("method") == "ensemble_open_loop",
         )
 
     def contains(self, day: date) -> bool:
@@ -47,6 +49,8 @@ class ProjectTiming:
         for day in dates:
             if not self.contains(day):
                 raise ValueError(f"{day} outside project period {self.start.date()} through {self.end.date()}")
+        if self.ensemble_open_loop and dates:
+            raise ValueError("ensemble_open_loop has no assimilation windows")
         if self.batch:
             # Smoothing matches acquisitions on the continuous project clock before
             # assigning the matched model instant to its (possibly annual) window.

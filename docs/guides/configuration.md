@@ -447,6 +447,44 @@ The NetCDF files under `results/verification/snow_presence_probability/`
 are retained in full and compact runs. The acquisition and model times allow
 the same grid to be paired with different classifications of an optical scene.
 
+### Open-loop ensemble
+
+Use `data_assimilation.method: ensemble_open_loop` in a separate single-domain
+project to propagate an ensemble without assimilation. Each member starts
+from the same initialization as its counterpart in the PF, receives its own
+forcing perturbations and retains weight `1/N` for the whole project. Omit
+the assimilation schedule, resampling and rejuvenation settings. The standard
+`prepare` and `run` commands produce one propagation window. See the
+[Rofental example](../../examples/rofental/projects/ensemble_open_loop.yml).
+
+To assess the cumulative effect of assimilation, match the project period,
+initial state, meteorological inputs, ensemble size, seed and forcing settings.
+For a PF with stationary AR(1) forcing, copy the same project-level
+`forcing_persistence` settings into the ensemble reference.
+Observation schedules can share this reference when the forcing law evolves
+on a clock independent of updates. A change to that law or to its settings
+requires a new reference. Compare the station-file hashes recorded in each
+project's `steps/step_00_init/assim/prior_forcing_manifest.json` before
+reusing a reference. The legacy PF redraws corrections at update
+boundaries and requires separate treatment for such a comparison.
+
+The framework stages the station records needed to aggregate the first model
+timestep at cold starts and restarts. For example, a three-hour step ending at
+00:00 needs the hourly records at 22:00, 23:00 and 00:00. Corrected inputs can
+change results at and after a restart. To continue an interrupted project
+staged by an older version, prepare and run a fresh copy from its source
+configuration. Completed results retain their original provenance.
+
+The ensemble mean and spread are available in `results/grids/da_output_grids.nc`.
+The `open_loop_<var>` field in that file is the separate deterministic control.
+The optional verification grids use the fraction of ensemble members above
+the configured depth threshold at each cell. Specify the same verification
+times and model threshold in both projects. A reference can run without
+observations. To score independent station series during the run, set
+`obs.stations.dir` and `benchmark.independent_variables`. Use the same station
+metadata, default and minimum uncertainty percentages as the paired project.
+The PF's single-station likelihood adjustment does not enter these scores.
+
 ### Particle batch smoothing
 
 Set `data_assimilation.method: particle_batch_smoother` in a `run_mode: single`

@@ -2,6 +2,22 @@
 
 This folder contains ready-to-use example data and setup layouts for `openamundsen_da`.
 
+## Run an open-loop ensemble
+
+This short Rofental example propagates four members without assimilation. In
+a writable copy of the setup, run:
+
+```sh
+mkdir -p projects/ensemble_open_loop
+cp projects/ensemble_open_loop.yml projects/ensemble_open_loop/
+openamundsen-da prepare projects/ensemble_open_loop
+openamundsen-da run projects/ensemble_open_loop
+```
+
+Open `projects/ensemble_open_loop/results/reports/project_report.pdf` to see the
+ensemble snow-depth time series. The example also retains a snow-presence
+probability grid for one illustrative verification time.
+
 ## Try the particle batch smoother
 
 In a writable copy of `rofental`, run:
