@@ -143,6 +143,43 @@ def test_random_walk_configuration_uses_setup_clock(tmp_path: Path, with_legacy_
         load_project_configuration(project_dir)
 
 
+def test_pf_accepts_stationary_forcing_without_rejuvenation(tmp_path: Path) -> None:
+    project = _write_valid_project(tmp_path)
+    path = project / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  rejuvenation:\n    seed: 13", "  forcing_persistence:\n    precipitation: {decorrelation_hours: 36}"
+        "\n    shortwave: fixed",
+    ))
+    da = load_project_configuration(project).project["data_assimilation"]
+    assert da["forcing_persistence"] == {"precipitation": {"decorrelation_hours": 36}, "shortwave": "fixed"}
+
+
+@pytest.mark.parametrize(("extra", "message"), [
+    ("  random_walk: {}", "incompatible with random_walk"),
+    ("  method: particle_batch_smoother\n  particle_batch_smoother: {forcing_persistence: {}}", "once"),
+    ("  forcing_region_id: ''", "forcing_region_id"),
+])
+def test_stationary_forcing_rejects_conflicting_options(tmp_path: Path, extra: str, message: str) -> None:
+    project = _write_valid_project(tmp_path)
+    path = project / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  prior_forcing:", f"  forcing_persistence: {{}}\n{extra}\n  prior_forcing:",
+    ))
+    with pytest.raises(ProjectValidationError, match=message):
+        load_project_configuration(project)
+
+
+@pytest.mark.parametrize("value", ["false", "{decorrelation_hours: -1}", "{decorrelation_hours: .nan}"])
+def test_pf_rejects_invalid_stationary_forcing_duration(tmp_path: Path, value: str) -> None:
+    project = _write_valid_project(tmp_path)
+    path = project / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  prior_forcing:", f"  forcing_persistence:\n    dew_point: {value}\n  prior_forcing:",
+    ))
+    with pytest.raises(ProjectValidationError, match=r"forcing_persistence.dew_point"):
+        load_project_configuration(project)
+
+
 def test_terrain_filter_accepts_scf_and_rejects_wet_snow_line(tmp_path: Path) -> None:
     project_dir = _write_valid_project(tmp_path)
     path = project_dir / "winter.yml"

@@ -34,11 +34,12 @@ The domain-wide filter assigns one particle weight per member in each model
 domain or subdomain. In semi-distributed mode, each terrain unit has its own
 particle weights and ancestry. Subdomains execute independently.
 
-With a forcing random walk, particles inherit the selected parent's terminal
+With stationary forcing perturbations or a forcing random walk, particles inherit the selected parent's terminal
 forcing corrections together with its snow state. Each child then evolves its
 corrections on the project clock, including through windows without
 resampling. In semi-distributed mode, the parent can differ by terrain unit.
-[Forcing random walks]({{ site.baseurl }}{% link guides/configuration.md %}#forcing-random-walks)
+[Stationary forcing perturbations]({{ site.baseurl }}{% link guides/configuration.md %}#stationary-forcing-perturbations) and
+[forcing random walks]({{ site.baseurl }}{% link guides/configuration.md %}#forcing-random-walks)
 
 ## Observation families
 

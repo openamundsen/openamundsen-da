@@ -63,7 +63,7 @@ from openamundsen_da.io.paths import (
     meteo_dir_for_member,
 )
 from openamundsen_da.util.restart_state import restore_terrain_restart, validate_restart_state
-from openamundsen_da.core.forcing_persistence import StationaryForcing
+from openamundsen_da.core.forcing_persistence import StationaryForcing, uses_evolving_forcing
 from openamundsen_da.core.random_walk import ForcingWalk, WalkConfig, regional_seed
 from openamundsen_da.core.terrain_forcing import (
     FORCING_FILENAME,
@@ -389,7 +389,7 @@ def run_member(
     cfg_yaml = _read_yaml_file(project_yaml)
     da_cfg = cfg_yaml.get(DA_BLOCK, {})
     batch_smoother = da_cfg.get("method") == "particle_batch_smoother"
-    walking = member_name != "open_loop" and ("random_walk" in da_cfg or batch_smoother)
+    walking = member_name != "open_loop" and uses_evolving_forcing(da_cfg)
     terminal_path = member_dir / TERMINAL_FORCING_FILENAME
     walk_files = {
         "setup_yaml": setup_yaml,
@@ -500,11 +500,11 @@ def run_member(
             timestep = parse_model_timestep(cfg.timestep)
             seed = regional_seed(da_cfg["prior_forcing"]["random_seed"], da_cfg.get("forcing_region_id"))
             values = np.array([rows[unit] for unit in units])
-            if batch_smoother:
-                walk = StationaryForcing(da_cfg, seed, member_name, cfg.start_date, timestep, values)
+            origin = pd.Timestamp(cfg.start_date if batch_smoother else cfg_yaml["start_date"])
+            checkpoint = cfg.start_date - timestep if do_restart and not batch_smoother else origin
+            if batch_smoother or "forcing_persistence" in da_cfg:
+                walk = StationaryForcing(da_cfg, seed, member_name, origin, timestep, values, checkpoint=checkpoint)
             else:
-                origin = pd.Timestamp(cfg_yaml["start_date"])
-                checkpoint = cfg.start_date - timestep if do_restart else origin
                 walk = ForcingWalk(
                     WalkConfig.parse(da_cfg["random_walk"], timestep),
                     seed, member_name, origin, checkpoint, values,
