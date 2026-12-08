@@ -449,6 +449,41 @@ def test_run_project_finalizes_manifest_then_cleans_restart_states(
     assert (project_dir / "results" / "reports" / "project_report.pdf").read_bytes() == b"refreshed-pdf"
 
 
+def test_open_loop_reference_reuse_binds_science_after_report_refresh(tmp_path, monkeypatch):
+    import yaml
+
+    project = _write_public_project(tmp_path)
+    path = project / "winter.yml"
+    setup_path = project.parent.parent / "alpine.yml"
+    setup = yaml.safe_load(setup_path.read_text())
+    setup["timestep"] = "3h"
+    setup_path.write_text(yaml.safe_dump(setup))
+    cfg = yaml.safe_load(path.read_text())
+    da = cfg["data_assimilation"]
+    da["method"] = "ensemble_open_loop"
+    for key in ("assimilation_events", "resampling", "rejuvenation", "benchmark"):
+        da.pop(key, None)
+    path.write_text(yaml.safe_dump(cfg))
+    prepare_project(project)
+
+    def simulate(_config):
+        result = _fake_successful_execution(project)
+        step = project / "steps/step_00_init/assim"
+        step.mkdir(exist_ok=True)
+        for name in ("prior_weights.csv", "prior_weights_manifest.json", "prior_forcing_manifest.json"):
+            (step / name).write_text("fixture")
+        return result
+
+    monkeypatch.setattr("openamundsen_da.pipeline.project.run_project", simulate)
+    monkeypatch.setattr("openamundsen_da.api.capture_perf_snapshot", lambda cfg: False)
+    result = run_project(project)
+    result.render_result.report_paths[0].write_bytes(b"refreshed presentation")
+    assert run_project(project).status is WorkflowStatus.REUSED
+    result.compact_output_path.write_bytes(b"edited scientific output")
+    with pytest.raises(ProjectRunError, match="outputs no longer match"):
+        run_project(project)
+
+
 @pytest.mark.parametrize("forcing_mode", ["random_walk", "forcing_persistence"])
 def test_evolving_run_binds_forcing_checkpoints_and_requires_them_before_cleanup(tmp_path, monkeypatch, forcing_mode):
     project = _write_public_project(tmp_path)

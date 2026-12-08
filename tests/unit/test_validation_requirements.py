@@ -556,6 +556,32 @@ class ValidateAssimilationRequirementsTests(unittest.TestCase):
             self.assertTrue((setup_dir / "grids" / "roi_test_1.asc").is_file())
 
 
+def test_open_loop_station_benchmark_only_requires_evaluation_stations(tmp_path):
+    setup = tmp_path / "alpine"
+    project = setup / "projects" / "reference"
+    _write_yaml(setup / "alpine.yml", {
+        "timestep": "3h", "timezone": 1,
+        "output_data": {"timeseries": {"add_default_points": False, "points": [{"name": "withheld"}]}},
+    })
+    _write_yaml(project / "reference.yml", {
+        "obs": {"stations": {"dir": "obs/stations"}},
+        "data_assimilation": {
+            "method": "ensemble_open_loop",
+            "benchmark": {"independent_variables": ["station_hs"]},
+            "station": {"default_station_uncertainty_pct": 25, "min_station_uncertainty_pct": 10},
+        },
+    })
+    observations = setup / "obs/stations"
+    observations.mkdir(parents=True)
+    (observations / "withheld.csv").write_text("time,snow_depth\n2022-10-01,0.2\n")
+    (observations / "stations_da_metadata.csv").write_text(
+        "station_id,station_uncertainty_pct,hs_sigma_abs_min,use_for_da,use_for_benchmark\n"
+        "withheld,25,0.1,false,true\n"
+        "da_only,25,0.1,true,false\n"
+    )
+    validate_assimilation_requirements(setup, project, [], [])
+
+
 def test_station_transfer_preflight_checks_exact_grid_and_accepted_protected_stations(tmp_path):
     import pytest
 

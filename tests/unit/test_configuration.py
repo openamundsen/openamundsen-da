@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 
 from openamundsen_da.configuration import load_project_configuration
 from openamundsen_da.exceptions import ProjectValidationError
+from openamundsen_da.pipeline.project_skeleton import ProjectStepPlan, plan_project_steps
+from openamundsen_da.planner.validation import validate_schedule
+from openamundsen_da.util.da_events import load_assimilation_events
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -89,6 +94,90 @@ data_assimilation:
         encoding="utf-8",
     )
     return project_dir
+
+
+@pytest.fixture
+def reference_project(tmp_path: Path) -> Path:
+    project = _write_valid_project(tmp_path)
+    setup = project.parent.parent / "alpine.yml"
+    setup.write_text("timestep: 3h\n" + setup.read_text())
+    path = project / "winter.yml"
+    yaml = YAML()
+    config = yaml.load(path)
+    config.pop("obs")
+    stages = config["data_assimilation"]
+    config["data_assimilation"] = {
+        "method": "ensemble_open_loop",
+        "prior_forcing": stages["prior_forcing"],
+        "output": stages["output"],
+    }
+    yaml.dump(config, path)
+    return project
+
+
+@pytest.mark.parametrize("schedule", [None, [], "events.csv"])
+def test_reference_plans_one_full_period_without_observations(reference_project, schedule):
+    project = reference_project
+    yaml = YAML()
+    path = project / "winter.yml"
+    config = yaml.load(path)
+    if schedule is not None:
+        config["data_assimilation"]["assimilation_events"] = schedule
+        yaml.dump(config, path)
+    if isinstance(schedule, str):
+        (project / schedule).write_text("variable,date\n")
+
+    validated = load_project_configuration(project)
+    assert validated.planner_inputs == ((project / schedule,) if isinstance(schedule, str) else ())
+    assert not validate_schedule(project).errors
+    assert load_assimilation_events(project) == []
+    assert plan_project_steps(validated.setup_dir, project) == (
+        ProjectStepPlan("step_00_init", datetime(2022, 10, 1), datetime(2023, 6, 30)),
+    )
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_reference_rejects_nonempty_schedule_before_observation_lookup(reference_project, external):
+    project = reference_project
+    path = project / "winter.yml"
+    yaml = YAML()
+    config = yaml.load(path)
+    rows = [{"date": "2023-04-26", "variable": "station_hs"}]
+    config["data_assimilation"]["assimilation_events"] = "events.yml" if external else rows
+    if external:
+        yaml.dump(rows, project / "events.yml")
+    yaml.dump(config, path)
+
+    message = "must be omitted or empty for ensemble_open_loop"
+    with pytest.raises(ProjectValidationError, match=message):
+        load_project_configuration(project)
+    assert any(message in error for error in validate_schedule(project).errors)
+    with pytest.raises(ValueError, match=message):
+        plan_project_steps(project.parent.parent, project)
+    with pytest.raises(ValueError, match=message):
+        load_assimilation_events(project)
+
+
+def test_empty_schedule_still_rejected_for_particle_filter(tmp_path):
+    project = _write_valid_project(tmp_path)
+    path = project / "winter.yml"
+    yaml = YAML()
+    config = yaml.load(path)
+    config["data_assimilation"]["assimilation_events"] = []
+    yaml.dump(config, path)
+    with pytest.raises(ProjectValidationError, match="assimilation_events must be a non-empty list"):
+        load_project_configuration(project)
+
+
+@pytest.mark.parametrize("stage", ["resampling", "rejuvenation"])
+def test_reference_rejects_particle_filter_stages(reference_project, stage):
+    path = reference_project / "winter.yml"
+    yaml = YAML()
+    config = yaml.load(path)
+    config["data_assimilation"][stage] = {}
+    yaml.dump(config, path)
+    with pytest.raises(ProjectValidationError, match=stage):
+        load_project_configuration(reference_project)
 
 
 def test_project_validation_rejects_misspelled_optical_reference_setting(tmp_path: Path) -> None:

@@ -418,6 +418,23 @@ def test_write_project_da_output_grids_adds_weighted_analysis_increment(tmp_path
         assert ds.attrs.get("increment_definition") == "increment_<var> = ens_mean_<var> - open_loop_<var>"
 
 
+def test_open_loop_summary_uses_equal_weights_and_identifies_control(tmp_path):
+    project = tmp_path / "setup/projects/reference"
+    step = project / "steps/step_00_init"
+    shape = (1, 2, 2)
+    _write_step_member_ncs(step, np.ones(shape), [np.zeros(shape), np.full(shape, 4.)], "2023-01-01")
+    (project / "reference.yml").write_text(
+        "data_assimilation:\n  method: ensemble_open_loop\n  output:\n    grids:\n"
+        "      variables: [{var: snowdepth_daily}]\n"
+    )
+    path = write_project_da_output_grids(step_dirs=[step], output_nc=project / "results/grids/da_output_grids.nc")
+    with xr.open_dataset(path) as ds:
+        assert ds.source_member_weighting == "uniform_no_assimilation"
+        assert not any(key.startswith("analysis_") for key in ds)
+        np.testing.assert_array_equal(ds.ens_mean_snowdepth_daily, np.full(shape, 2.))
+        assert ds.open_loop_snowdepth_daily.description == "Deterministic control without assimilation"
+
+
 def test_write_project_da_output_grids_uses_carried_propagation_weights(tmp_path: Path) -> None:
     project_dir = tmp_path / "project"
     step = project_dir / "steps" / "step_00_init"

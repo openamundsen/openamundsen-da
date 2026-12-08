@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Iterable
 
 import pandas as pd
+from openamundsen.util import offset_to_timedelta
 
+from openamundsen_da.core.config import merge_configs
 from openamundsen_da.core.constants import (
     DEFAULT_PRECIP_COL,
     DEFAULT_REL_HUM_COL,
@@ -15,8 +17,38 @@ from openamundsen_da.core.constants import (
     DEFAULT_TIME_COL,
     STATIONS_CSV,
 )
+from openamundsen_da.io.paths import find_project_yaml, find_setup_yaml, find_step_yaml, infer_project_dir
+from openamundsen_da.manifests import load_manifest
 from openamundsen_da.util.humidity import perturb_relative_humidity_via_dew_point
 from openamundsen_da.util.storage_policy import apply_meteo_csv_precision
+from openamundsen_da.util.yaml_utils import read_yaml_mapping
+
+
+def station_model_timestep(setup_dir: Path, step: Path) -> pd.Timedelta:
+    """Read the native model timestep, which defaults to hourly in openAMUNDSEN."""
+    paths = (find_setup_yaml(setup_dir), find_project_yaml(infer_project_dir(step)), find_step_yaml(step))
+    config = merge_configs(*(read_yaml_mapping(path, error_cls=ValueError) for path in paths))
+    return offset_to_timedelta(config.get("timestep", "h"))
+
+
+def station_aggregation_clock(step: Path) -> tuple[pd.Timestamp, pd.Timedelta] | None:
+    """Return the input clock for newly staged forcing, preserving legacy output semantics."""
+    for name in ("rejuvenate_manifest.json", "prior_forcing_manifest.json"):
+        manifest = load_manifest(step / "assim" / name)
+        if manifest and "station_input_timestep" in manifest:
+            return pd.Timestamp(manifest["window_start"]), pd.Timedelta(manifest["station_input_timestep"])
+    return None
+
+
+def consumed_station_values(frame: pd.DataFrame, clock: tuple[pd.Timestamp, pd.Timedelta] | None) -> pd.DataFrame:
+    """Drop a leading cadence/clock anchor which contributes to no native aggregate."""
+    if clock is None or len(frame) < 2:
+        return frame
+    start, timestep = clock
+    if frame.index[1] - frame.index[0] >= timestep:
+        return frame
+    left = start if timestep == pd.Timedelta(days=1) else start - timestep
+    return frame.loc[frame.index > left]
 
 
 def filter_and_write_meteo(
@@ -25,12 +57,13 @@ def filter_and_write_meteo(
     start,
     end,
     *,
+    model_timestep: pd.Timedelta | None = None,
     delta_t: float = 0.0,
     f_p: float = 1.0,
     delta_rh: float = 0.0,
     f_sw: float = 1.0,
 ) -> None:
-    """Filter meteo CSVs to [start..end], apply perturbations, and write to dst_dir.
+    """Stage station CSVs for the model window, including native aggregation support.
 
     - Uses the first column as datetime index (name flexible).
     - Applies additive delta_t to temp (if present).
@@ -50,7 +83,7 @@ def filter_and_write_meteo(
     for src in sorted(p for p in src_dir.glob("*.csv") if p.name != STATIONS_CSV):
         df = pd.read_csv(src, parse_dates=True, index_col=0)
         time_col = df.index.name or DEFAULT_TIME_COL
-        df = _inclusive_filter(df, start, end)
+        df = _inclusive_filter(df, start, end, model_timestep)
         df.index = _normalize_datetime_index(df.index)
         has_temp = DEFAULT_TEMP_COL in df.columns
         has_rel_hum = DEFAULT_REL_HUM_COL in df.columns
@@ -88,11 +121,24 @@ def filter_and_write_meteo(
         df_out.to_csv(dst_dir / src.name, index=False)
 
 
-def _inclusive_filter(df: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+def _inclusive_filter(
+    df: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp, model_timestep: pd.Timedelta | None,
+) -> pd.DataFrame:
     start = _strip_timezone(start)
     end = _strip_timezone(end)
     dt_idx = _normalize_datetime_index(df.index)
     mask = (dt_idx >= start) & (dt_idx <= end)
+    if model_timestep is not None and len(dt_idx) >= 2 and dt_idx[1] - dt_idx[0] < model_timestep:
+        # openAMUNDSEN sums precipitation on right-closed intervals even when
+        # other variables are sampled instantaneously. Subdaily bins have
+        # right labels, daily bins have left labels and extend to next midnight.
+        if model_timestep == pd.Timedelta(days=1):
+            mask = (dt_idx >= start) & (dt_idx <= (end + model_timestep).normalize())
+        else:
+            mask = (dt_idx > start - model_timestep) & (dt_idx <= end)
+            # The native reader needs three samples to infer cadence before resampling.
+            if mask.sum() < 3:
+                mask |= dt_idx == start - model_timestep
     out = df.loc[mask].copy()
     out.index = dt_idx[mask]
     return out

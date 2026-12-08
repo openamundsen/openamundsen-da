@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Add `ensemble_open_loop` projects for a season-long reference with equal
+  member weights. They support the usual prepare/run commands and optional
+  snow-presence probability grids at verification times.
 - Add optional time-evolving forcing corrections for domain-wide and terrain-unit
   particle filters. Each child inherits the selected parent’s final corrections.
   The project sets the update interval and 24-hour innovation scales.
@@ -109,6 +112,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Classify station benchmark scores using actual participation and explicit planner reservations. Report other unused readings and cases with incomplete participation records separately.
+- Include the station records openAMUNDSEN needs to aggregate the first
+  model timestep of each propagation window. This can change simulated
+  values when the station data have a finer interval than the model.
 - Keep large compact-retention batches fail-closed without rehashing the same
   retained NetCDF before every source unlink. Consumers are fully hash-checked
   at batch entry and completion and pinned by mutation-sensitive file identity

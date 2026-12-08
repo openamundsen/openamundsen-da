@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +17,7 @@ from openamundsen_da.util.humidity import (
     perturb_relative_humidity_via_dew_point,
     relative_humidity_to_dew_point,
 )
-from openamundsen_da.util.meteo import filter_and_write_meteo
+from openamundsen_da.util.meteo import filter_and_write_meteo, station_model_timestep
 from openamundsen_da.util.runtime_generation import (
     ensure_runtime_generation,
     runtime_generation_root,
@@ -181,7 +182,7 @@ def test_prior_forcing_manifest_controls_reuse_and_detects_output_tampering(tmp_
     step_dir = project_dir / "steps" / "step_00"
     input_meteo_dir.mkdir(parents=True)
     step_dir.mkdir(parents=True)
-    (setup_dir / "setup.yml").write_text("input_data: {}\n", encoding="utf-8")
+    (setup_dir / "domain.yml").write_text("input_data: {}\n", encoding="utf-8")
     (input_meteo_dir / "stations.csv").write_text(
         "id,name,x,y,alt\nstation,Station,0,0,0\n",
         encoding="utf-8",
@@ -230,6 +231,14 @@ def test_prior_forcing_manifest_controls_reuse_and_detects_output_tampering(tmp_
 
     build_prior_ensemble(input_meteo_dir, project_dir, step_dir, max_workers=1)
 
+    manifest_path = step_dir / "assim/prior_forcing_manifest.json"
+    original_manifest = manifest_path.read_bytes()
+    del manifest["station_input_timestep"]
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(RuntimeError, match="Prepare and run a fresh project"):
+        build_prior_ensemble(input_meteo_dir, project_dir, step_dir, max_workers=1)
+    manifest_path.write_bytes(original_manifest)
+
     generated_path = step_dir / "ensembles" / "prior" / "member_001" / "meteo" / "station.csv"
     generated_path.write_text(
         generated_path.read_text(encoding="utf-8") + "# tampered\n",
@@ -248,7 +257,7 @@ def test_prior_forcing_keeps_member_authority_outside_compact_runtime(
     step_dir = project_dir / "steps" / "step_00"
     input_meteo_dir.mkdir(parents=True)
     step_dir.mkdir(parents=True)
-    (setup_dir / "setup.yml").write_text("input_data: {}\n", encoding="utf-8")
+    (setup_dir / "domain.yml").write_text("input_data: {}\n", encoding="utf-8")
     (input_meteo_dir / "stations.csv").write_text(
         "id,name,x,y,alt\nstation,Station,0,0,0\n",
         encoding="utf-8",
@@ -297,7 +306,7 @@ def test_prior_and_rejuvenated_forcing_use_exact_step_window(tmp_path: Path) -> 
     project_dir = setup_dir / "projects" / "demo"
     step_dir = project_dir / "steps" / "step_01"
     step_dir.mkdir(parents=True)
-    (setup_dir / "setup.yml").write_text("input_data: {}\n", encoding="utf-8")
+    (setup_dir / "domain.yml").write_text("input_data: {}\n", encoding="utf-8")
     (project_dir / "demo.yml").write_text(
         "start_date: 2023-01-01T00:00:00\n"
         "end_date: 2023-09-30T21:00:00\n",
@@ -414,3 +423,54 @@ def test_shortwave_factor_sampler_remains_positive() -> None:
     generator = np.random.default_rng(42)
     assert sample_shortwave_factor(generator, 0.0) == 1.0
     assert sample_shortwave_factor(generator, 0.5) > 0.0
+
+
+@pytest.mark.parametrize(
+    ("source_frequency", "model_frequency", "steps", "expected_start", "expected_end"),
+    [
+        ("h", "3h", 3, "2023-01-02 22:00", "2023-01-03 06:00"),
+        ("h", "2h", 1, "2023-01-02 22:00", "2023-01-03 00:00"),
+        ("h", "D", 3, "2023-01-03 00:00", "2023-01-06 00:00"),
+        ("D", "D", 3, "2023-01-03 00:00", "2023-01-05 00:00"),
+    ],
+)
+def test_staged_station_inputs_match_native_aggregation(
+    tmp_path, source_frequency, model_frequency, steps, expected_start, expected_end,
+):
+    """Test both native bin labels and source cadence equal to the model clock."""
+    from openamundsen.fileio.meteo import _slice_and_resample_dataset
+    from openamundsen.util import offset_to_timedelta
+    import xarray as xr
+
+    source = tmp_path / "source"
+    source.mkdir()
+    dates = pd.date_range("2023-01-01", "2023-01-08", freq=source_frequency, name="time")
+    raw = pd.DataFrame({"precip": np.arange(len(dates), dtype=float)}, index=dates)
+    raw.to_csv(source / "station.csv")
+    wanted = pd.date_range("2023-01-03", periods=steps, freq=model_frequency)
+    target = tmp_path / "staged"
+    timestep = offset_to_timedelta(model_frequency)
+    filter_and_write_meteo(source, target, wanted[0], wanted[-1], model_timestep=timestep)
+    staged = pd.read_csv(target / "station.csv", index_col=0, parse_dates=True)
+    assert staged.index[0] == pd.Timestamp(expected_start)
+    assert staged.index[-1] == pd.Timestamp(expected_end)
+
+    def native_aggregation(frame):
+        dataset = xr.Dataset.from_dataframe(frame).assign(lon=11.0, lat=47.0, alt=2600.0)
+        reduced = _slice_and_resample_dataset(dataset, wanted[0], wanted[-1], model_frequency, aggregate=True)
+        return reduced.sel(time=wanted)
+
+    xr.testing.assert_equal(native_aggregation(staged), native_aggregation(raw))
+
+
+def test_station_aggregation_uses_the_effective_member_timestep(tmp_path):
+    setup = tmp_path / "alpine"
+    project = setup / "projects/demo"
+    step = project / "steps/step_00_init"
+    step.mkdir(parents=True)
+    (setup / "alpine.yml").write_text("timestep: 3H\n")
+    (project / "demo.yml").write_text("timestep: D\n")
+    (step / "00.yml").write_text("start_date: '2023-01-03'\n")
+    assert station_model_timestep(setup, step) == pd.Timedelta(days=1)
+    (step / "00.yml").write_text("timestep: 2h\n")
+    assert station_model_timestep(setup, step) == pd.Timedelta(hours=2)
