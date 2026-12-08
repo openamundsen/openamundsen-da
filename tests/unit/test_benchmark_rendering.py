@@ -653,9 +653,9 @@ def test_write_plots_can_hide_station_swe_only_from_performance_scores_plot(
     captured: list[list[str]] = []
     original_score_legend_handles = plots_core.score_legend_handles
 
-    def _capture_score_legend_handles(variables: list[str], *, include_da_event: bool = True):
+    def _capture_score_legend_handles(variables: list[str], **kwargs):
         captured.append(list(variables))
-        return original_score_legend_handles(variables, include_da_event=include_da_event)
+        return original_score_legend_handles(variables, **kwargs)
 
     monkeypatch.setattr(plots_core, "score_legend_handles", _capture_score_legend_handles)
 

@@ -274,8 +274,11 @@ The `prior_rmse`, `posterior_rmse`, `prior_mean_error` and
 `posterior_mean_error` columns describe errors of the weighted ensemble mean.
 Positive mean error indicates overprediction. For a summary pooled across all
 update dates, use the `update_` columns in
-`results/benchmark/tables/project_summary.csv`. Both tables distinguish
-`assimilation_fit`, `semi_independent` and `independent` observations.
+`results/benchmark/tables/project_summary.csv`. Both tables group scores by observation role. At a station update, `assimilation_fit`
+identifies a reading used by the filter, `withheld` a deliberately reserved reading
+and `unused` another valid reading left out of the update. A station can receive an
+update from a neighbor while its own reading stays withheld. An `unknown` role
+means the saved records cannot establish participation.
 The existing `crpss` fields in the score files and `prior_crpss` and
 `posterior_crpss` in the update table retain the deterministic open-loop
 reference. Older files lack the matched prior-relative score.

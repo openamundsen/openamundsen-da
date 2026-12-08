@@ -12,10 +12,14 @@ from pyproj import CRS
 from rasterio.transform import from_origin
 from ruamel.yaml import YAML
 
+from openamundsen_da.benchmark.pipeline.core import run_project_benchmark
 from openamundsen_da.methods.pf.assimilate_station import (
     assimilate_station_hs_for_date,
     assimilate_station_swe_for_date,
 )
+from openamundsen_da.methods.pf.terrain_analysis import analyze_terrain_event
+from openamundsen_da.terrain_units import terrain_unit_paths
+from openamundsen_da.util.da_events import load_assimilation_events
 from openamundsen_da.util.stats import effective_sample_size, normalize_log_weights
 
 
@@ -152,6 +156,69 @@ def test_transfer_pairs_exact_time_and_member_ids_and_keeps_fixed_footprints(tmp
         prior.loc[2, "next_log_weight"].loc[MEMBERS].to_numpy() + point_ll.to_numpy()
     )
     assert pairs.at[2, "final_ess"] == pytest.approx(effective_sample_size(post))
+
+
+@pytest.mark.parametrize("role", ["withheld", "unused"])
+def test_scored_station_role_when_its_unit_receives_only_neighboring_evidence(tmp_path, role):
+    args, prior = _project(tmp_path)
+    step = args["step_dir"]
+    project = step.parent.parent
+    project_yaml = project / "project_test.yml"
+    yaml = YAML()
+    config = yaml.load(project_yaml)
+    config.update(start_date="2024-01-31 03:00", end_date="2024-02-03 03:00")
+    event = {"date": "2024-02-01", "variable": "station_hs"}
+    da = config["data_assimilation"]
+    if role == "withheld":
+        da["assimilation_events"] = [dict(event, station_ids="station_a")]
+        da["observation_planner"] = {"withheld": [dict(event, station_ids="station_b")]}
+    else:
+        da["assimilation_events"] = [dict(event, station_ids="station_a|station_b")]
+    yaml.dump(config, project_yaml)
+    yaml.dump({"start_date": config["start_date"], "end_date": "2024-02-02 00:00"}, step / "step_00.yml")
+    setup_yaml = tmp_path / "demo.yml"
+    setup = yaml.load(setup_yaml)
+    setup["output_data"]["timeseries"]["points"].append({"name": "station_b", "x": 1500, "y": 1500})
+    yaml.dump(setup, setup_yaml)
+
+    terrain_map, _ = terrain_unit_paths(project)
+    terrain_map.parent.mkdir(parents=True)
+    with rasterio.open(terrain_map, "w", driver="GTiff", width=4, height=2, count=1,
+                       dtype="int32", crs="EPSG:25832", transform=AFFINE, nodata=0) as dst:
+        dst.write(UNITS.astype("int32"), 1)
+    stations_dir = tmp_path / "obs/stations"
+    metadata = pd.read_csv(stations_dir / "stations_da_metadata.csv")
+    pd.concat([metadata, metadata.assign(station_id="station_b")]).to_csv(
+        stations_dir / "stations_da_metadata.csv", index=False,
+    )
+    pd.DataFrame([{"time": DATE, "snow_depth": 2.0}]).to_csv(stations_dir / "station_b.csv", index=False)
+    open_loop = step / "ensembles/prior/open_loop/results"
+    open_loop.mkdir(parents=True)
+    pd.DataFrame([{"time": DATE, "snow_depth": 1.0}]).to_csv(open_loop / "point_station_a.csv", index=False)
+    # Station B's flat ensemble fails the correlation gate whenever B is offered.
+    for member in [*MEMBERS, "open_loop"]:
+        results = step / "ensembles/prior" / member / "results"
+        pd.DataFrame([{"time": DATE, "snow_depth": 1.0}]).to_csv(results / "point_station_b.csv", index=False)
+
+    (selected,) = load_assimilation_events(project)
+    prior.loc[:, "next_weight"] = 1 / len(MEMBERS)
+    prior.loc[:, "next_log_weight"] = -np.log(len(MEMBERS))
+    result = assimilate_station_hs_for_date(**args, station_ids=selected.station_ids, terrain_prior=prior)
+    assert set(result.diagnostics.station_id) == set(selected.station_ids)
+    evidence = result.weights.query("unit_id == 2")
+    assert evidence.accepted.all() and set(evidence.source) == {"station_a"}
+    analyze_terrain_event(
+        step_dir=step, previous_step_dir=None, unit_ids=[1, 2, 3, 4], member_ids=MEMBERS,
+        evidence=result.weights, event_key="2024-02-01:station_hs", seed=1, ess_threshold=1,
+    )
+    result.diagnostics.to_csv(step / "assim/station_diagnostics_station_hs_20240201.csv", index=False)
+
+    outputs = run_project_benchmark(project_dir=project, variables=["station_hs"], plots=False)
+    for key in ["analysis_cases", "continuous_cases"]:
+        cases = pd.read_csv(outputs[key])[["obs_id", "stream"]].drop_duplicates()
+        assert cases.set_index("obs_id").stream.to_dict() == {"station_a": "assimilation_fit", "station_b": role}
+    summary = pd.read_csv(outputs["update_summary"]).set_index("stream")
+    assert summary.n_crps_pairs.to_dict() == {"assimilation_fit": 1, role: 1}
 
 
 def test_farthest_patch_excludes_whole_unit_at_shorter_radius(tmp_path):

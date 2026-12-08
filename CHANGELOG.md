@@ -108,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the accepted leaf project YAMLs.
 
 ### Fixed
+- Classify station benchmark scores using actual participation and explicit planner reservations. Report other unused readings and cases with incomplete participation records separately.
 - Keep large compact-retention batches fail-closed without rehashing the same
   retained NetCDF before every source unlink. Consumers are fully hash-checked
   at batch entry and completion and pinned by mutation-sensitive file identity

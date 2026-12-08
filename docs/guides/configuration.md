@@ -309,7 +309,8 @@ Notes:
   distribution parameters come from `prior_forcing`, including `mu_p`.
   See [Forcing random walks](#forcing-random-walks) for continuous propagation
   of inherited forcing corrections.
-- Output stream labels are derived by benchmark semantics, not by config naming alone: a configured extra family can still appear as `semi_independent` in outputs, but only from the first same-variable or sister-station assimilation date onward.
+- For a station update, the benchmark identifies a reading by variable, station and observation time. An accepted likelihood contribution gives `assimilation_fit`; a deliberately reserved reading from the reviewed planner schedule gives `withheld`. Another valid reading excluded from the update gives `unused`. A modeled value at a withheld station can still change through transfer from another station.
+- Enabling a station for benchmarking alone does not reserve its observations. If an older run lacks enough evidence to identify a contributing reading, its update role is `unknown`. Outside update dates, the existing `semi_independent` and `independent` streams still describe the timing of same-variable and related station updates; an explicit reservation retains the `withheld` role.
 - Land-cover mask uses `grids/lc_<domain>_<resolution>.asc` from setup-level paths and data assimilation mask classes from project YAML.
 - For SCF uncertainty:
   - `enabled: true` activates strict uncertainty checks (fail-fast on missing/invalid config or layers).

@@ -123,6 +123,7 @@ Current coverage areas include:
 - setup skeleton behavior
 - statistics helper functions
 - assimilation requirement validation prechecks
+- station participation in benchmark cases, tables and plots, including deliberate holdouts, transferred updates and incomplete legacy diagnostics
 - terrain-unit station selection, exact-time NetCDF and GeoTIFF forecasts, likelihood tapering and ESS-based selection from carried particle weights
 
 Runner command wrapper: `scripts/ci/run_unit_tests.sh`
@@ -153,6 +154,7 @@ not published.
   - setup skeleton basics
   - statistics helpers
   - assimilation requirement validation prechecks
+- station participation in benchmark cases, tables and plots, including deliberate holdouts, transferred updates and incomplete legacy diagnostics
 - Integration project behavior:
   - full `examples/rofental` orchestration on a temp clone
   - station HS, SCF, and wet-snow assimilation events from the shipped example

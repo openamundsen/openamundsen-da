@@ -10,11 +10,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..common import ensure_dir
+from ..common import STREAM_ORDER, ensure_dir
 
 
 _VARIABLE_ORDER = ("scf", "wet_snow", "wet_snow_line", "station_hs", "station_swe")
-_STREAM_ORDER = ("assimilation_fit", "semi_independent", "independent")
 
 
 def _ensure_parent(path: Path) -> None:
@@ -32,9 +31,9 @@ def _sort_variable(variable: str) -> tuple[int, str]:
 def _sort_stream(stream: str) -> tuple[int, str]:
     token = str(stream)
     try:
-        return (_STREAM_ORDER.index(token), token)
+        return (STREAM_ORDER.index(token), token)
     except ValueError:
-        return (len(_STREAM_ORDER), token)
+        return (len(STREAM_ORDER), token)
 
 
 def _ordered_sort(df: pd.DataFrame) -> pd.DataFrame:
@@ -389,7 +388,9 @@ def write_summary_markdown(
             "",
             "## Interpretation Notes",
             "",
-            "- `assimilation_fit` means the exact variable/date pair was assimilated.",
+            "- `assimilation_fit` identifies a station reading used in the likelihood, or an assimilated satellite variable/date pair.",
+            "- `withheld` identifies a deliberately reserved station reading. A nearby assimilated station may still influence its modeled value.",
+            "- `unused` identifies a valid unused reading on a station update. `unknown` indicates insufficient evidence of participation.",
             "- `semi_independent` means the exact variable/date pair was not assimilated, but a same-variable or sister-station assimilation has already happened by that date.",
             "- `independent` means no same-variable assimilation has happened yet by that date and no active sister-station linkage applies.",
             "- Positive CRPSS relative to prior means the update reduced the mean CRPS of the paired observations. "
@@ -428,7 +429,7 @@ def write_manifest(
         "outputs": {name: str(path) for name, path in outputs.items()},
         "caveat": (
             "Observation-based benchmark outputs. "
-            "Stream labels distinguish assimilation_fit, semi_independent, and independent benchmark views. "
+            "Station update streams distinguish assimilated, deliberately withheld and other unused observations where participation is known. "
             "These results do not replace future holdout, LOOCV, or OSSE validation."
         ),
     }

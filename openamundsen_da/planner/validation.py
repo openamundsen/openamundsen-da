@@ -37,6 +37,7 @@ class ScheduleReport:
     inventory: list[dict] = field(default_factory=list)
     withheld: list[dict] | None = None
     timing: ProjectTiming | None = None
+    resolved_withheld: list[dict] = field(default_factory=list)
 
 
 def _value(row, key):
@@ -554,7 +555,7 @@ def validate_schedule(project_dir, *, schedule=None, inventory=None, rules=None,
         report.errors.append(f"propagation windows ({dates}): {exc}")
         windows = {}
 
-    holds = []
+    holds = report.resolved_withheld
     assigned = {}
     occupied = {}
     assigned_dates = defaultdict(list)
@@ -670,17 +671,22 @@ def validate_schedule(project_dir, *, schedule=None, inventory=None, rules=None,
     return report
 
 
-def project_event_rows(project_dir, project):
-    """Resolve a reviewed schedule at the same boundary used by the CLI."""
+def project_schedule_rows(project_dir, project):
+    """Resolve scheduled events and the observations explicitly reserved for evaluation."""
     da = project.get("data_assimilation") or {}
     if not reviewed_schedule(da):
-        return da.get("assimilation_events")
+        return da.get("assimilation_events"), []
     report = validate_schedule(project_dir, project=project)
     if report.errors:
         raise ValueError("\n".join(report.errors))
     if not report.events and da.get("method") != "particle_batch_smoother":
         raise ValueError("No assimilation_events assigned for this project")
-    return report.events
+    return report.events, report.resolved_withheld
+
+
+def project_event_rows(project_dir, project):
+    """Resolve a reviewed schedule at the same boundary used by the CLI."""
+    return project_schedule_rows(project_dir, project)[0]
 
 
 def _validate_command(args):

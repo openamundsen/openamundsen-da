@@ -265,6 +265,12 @@ The diagnostics CSV contains station-level details used for the update, such as:
 - residual terms
 - final member weights
 
+The `obs_source_times` and `obs_source_values` columns identify the original station
+readings. A symmetric interpolation records both endpoints in the same order,
+separated by `|`. For terrain-unit updates, the benchmark also checks which
+station contributed to the accepted likelihood. This distinguishes a reading
+used by the filter from a station whose terrain unit received an update from a neighbor.
+
 The fraction time-series plot also marks station DA dates with vertical lines:
 
 - `HS` for `station_hs`
