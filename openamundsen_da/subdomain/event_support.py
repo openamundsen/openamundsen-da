@@ -100,6 +100,13 @@ def leaf_event_artifacts(subdomain: SubdomainMeta, events: list[AssimilationEven
             except (ValueError, FileNotFoundError) as exc:
                 raise SubdomainEventSupportError(f"Invalid terrain analysis for leaf {subdomain.id}: {exc}") from exc
             required.extend(terrain_analysis_paths(step))
+            if da.get("ensemble_diversity"):
+                from openamundsen_da.methods.pf.terrain_diversity_output import terrain_diversity_paths
+
+                for path in terrain_diversity_paths(step):
+                    if not path.is_file():
+                        raise SubdomainEventSupportError(f"Missing terrain diversity for leaf {subdomain.id}: {path}")
+                    required.append(path)
             if event.variable == "station_hs" and "transfer" in da.get("station", {}):
                 selection = step / "assim" / station_selection_csv_name(event.date)
                 if not selection.is_file():

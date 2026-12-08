@@ -7,6 +7,7 @@ obs:
   stations: {dir: obs/stations}
 data_assimilation:
   spatial_mode: semi_distributed
+  ensemble_diversity: true
   terrain_units:
     elevation_band_m: 200
     aspect_sectors: 4

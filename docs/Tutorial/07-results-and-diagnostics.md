@@ -37,6 +37,8 @@ The most important locations are:
 
 Each assimilation step writes `assim/terrain_evidence.csv` with observation acceptance and the reason for each terrain unit. The companion `terrain_analysis.csv` records incoming weights, the local posterior, ESS, the immediate parent of each child and the weights for the next window. A unit with insufficient coverage carries its incoming weights and keeps its member IDs.
 
+The station-transfer example also writes `terrain_diversity.csv` and `terrain_diversity_summary.csv` at each update. Use them to compare weight concentration, parent retention and changes in snow-state spread. [Field definitions]({{ site.baseurl }}{% link output-data.md %}#terrain-ensemble-diversity)
+
 The weights overview shows a member-by-unit heatmap per event. Each dot in the ESS timeline represents one terrain unit. Station bands use the incoming weights of the unit containing the model output point. Snow-cover and wet-snow probability maps apply the corresponding prior or posterior weights at each cell. Each step’s `plots/forcing/terrain_forcing_prior.png` shows the corrections applied after meteorological interpolation.
 
 With `data_assimilation.benchmark.optical_reference` configured, inspect

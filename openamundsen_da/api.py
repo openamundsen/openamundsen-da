@@ -399,6 +399,14 @@ def _forcing_run_outputs(config: ProjectConfiguration) -> list[Path]:
     files = [path for step in steps[:-1] for path in terrain_analysis_paths(step)] if local else []
     if batch:
         files.extend(_pbs_member_manifests(config))
+    if da.get("ensemble_diversity"):
+        from openamundsen_da.methods.pf.terrain_diversity_output import terrain_diversity_paths
+
+        for step in steps[:-1]:
+            for path in terrain_diversity_paths(step):
+                if not path.is_file() or path.is_symlink():
+                    raise ProjectRunError(f"Missing terrain ensemble diversity diagnostic: {path}")
+                files.append(path)
     if evolving:
         checkpoints = walk_forcing_files(config.project_dir)
         manifests = {member_run_manifest_path(path.parent) for path in checkpoints}
