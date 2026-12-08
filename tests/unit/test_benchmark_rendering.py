@@ -22,7 +22,7 @@ from openamundsen_da.methods.viz.plots.benchmark.core import (
 )
 from openamundsen_da.methods.viz.plots.theme import GRID_LS, GRID_LW, da_variable_style
 from openamundsen_da.methods.viz.plots.common import CRPSS_AXIS_POLICY, bounded_metric_range, thin_dense_y_tick_labels
-from openamundsen_da.benchmark.render.tables import write_summary_tables
+from openamundsen_da.benchmark.render.tables import write_summary_markdown, write_summary_tables
 
 
 def _write_yaml(path: Path, text: str) -> None:
@@ -154,6 +154,14 @@ def test_build_event_skill_plot_data_reduces_station_same_day_rows(tmp_path: Pat
         ]
     )
 
+    # The two station timestamps have different reference scores and observation counts.
+    event_scores["n_crps_pairs"] = 0
+    event_scores[["prior_crps_paired", "posterior_crps_paired", "crpss_vs_prior"]] = np.nan
+    station_updates = (event_scores.variable == "station_hs") & (event_scores.representation == "posterior")
+    event_scores.loc[station_updates, ["n_crps_pairs", "prior_crps_paired", "posterior_crps_paired", "crpss_vs_prior"]] = [
+        [1, 0, 6, np.nan], [3, 4, 2, 0.5]
+    ]
+
     points = build_event_skill_plot_data(event_scores, project_dir=project_dir)
 
     assert set(points["point_type"]) == {"prior", "posterior"}
@@ -173,6 +181,8 @@ def test_build_event_skill_plot_data_reduces_station_same_day_rows(tmp_path: Pat
     ]
     assert len(station_prior) == 1
     assert len(station_posterior) == 1
+    assert pd.isna(station_prior["crpss_vs_prior"].iloc[0])
+    assert station_posterior["crpss_vs_prior"].iloc[0] == pytest.approx(0.0)
     assert float(station_prior["crpss"].iloc[0]) == pytest.approx(0.30)
     assert float(station_prior["ner"].iloc[0]) == pytest.approx(0.20)
     assert float(station_prior["zskill"].iloc[0]) == pytest.approx(-0.05)
@@ -374,6 +384,12 @@ def test_benchmark_render_outputs_write_single_plot_and_curated_tables(tmp_path:
         "update_posterior_zskill",
         "update_prior_bias",
         "update_posterior_bias",
+        "update_n_crps_pairs",
+        "update_prior_crps",
+        "update_posterior_crps",
+        "update_crpss_vs_prior",
+        "update_prior_rmse",
+        "update_posterior_rmse",
     ]
     assert list(update_summary.columns) == [
         "assimilation_date",
@@ -391,6 +407,14 @@ def test_benchmark_render_outputs_write_single_plot_and_curated_tables(tmp_path:
         "delta_ner",
         "delta_zskill",
         "delta_abs_bias",
+        "n_crps_pairs",
+        "prior_crps",
+        "posterior_crps",
+        "crpss_vs_prior",
+        "prior_rmse",
+        "posterior_rmse",
+        "prior_mean_error",
+        "posterior_mean_error",
     ]
 
     station_swe_row = project_summary[
@@ -405,6 +429,12 @@ def test_benchmark_render_outputs_write_single_plot_and_curated_tables(tmp_path:
         (update_summary["variable"] == "scf") & (update_summary["stream"] == "assimilation_fit")
     ].iloc[0]
     assert float(scf_update["posterior_crpss"]) > float(scf_update["prior_crpss"])
+    assert scf_update["n_crps_pairs"] == 1
+    assert scf_update["crpss_vs_prior"] == pytest.approx(1 - scf_update.posterior_crps / scf_update.prior_crps)
+    scf_project = project_summary[project_summary["variable"] == "scf"].iloc[0]
+    assert scf_project["update_crpss_vs_prior"] == pytest.approx(scf_update["crpss_vs_prior"])
+    assert scf_project["update_prior_rmse"] == pytest.approx(scf_update["prior_rmse"])
+    assert scf_project["update_posterior_bias"] == pytest.approx(scf_update["posterior_mean_error"])
     wet_snow_update = update_summary[
         (update_summary["variable"] == "wet_snow") & (update_summary["stream"] == "independent")
     ].iloc[0]
@@ -452,8 +482,43 @@ def test_build_update_summary_table_tolerates_missing_zskill_columns() -> None:
     assert pd.isna(row["prior_zskill"])
     assert pd.isna(row["posterior_zskill"])
     assert pd.isna(row["delta_zskill"])
+    assert pd.isna(row["crpss_vs_prior"])
+    assert pd.isna(row["prior_crps"])
+    assert pd.isna(row["posterior_crps"])
     assert float(row["delta_crpss"]) == pytest.approx(0.20)
     assert float(row["delta_ner"]) == pytest.approx(0.15)
+
+
+def test_update_summary_pools_matched_cases_within_stream_and_reports_zero_reference(tmp_path: Path) -> None:
+    base = dict(score_set="analysis", variable="station_hs", date="2023-01-02", representation="posterior")
+    events = pd.DataFrame([
+        dict(base, stream="assimilation_fit", timestamp="00:00", n_crps_pairs=1, prior_crps_paired=0,
+             posterior_crps_paired=6, crpss_vs_prior=np.nan, rmse=4, n_rmse=1, bias=-3, n_cases=2),
+        dict(base, stream="assimilation_fit", timestamp="12:00", n_crps_pairs=3, prior_crps_paired=4,
+             posterior_crps_paired=2, crpss_vs_prior=0.5, rmse=2, n_rmse=3, bias=1, n_cases=3),
+        dict(base, stream="independent", timestamp="12:00", n_crps_pairs=1, prior_crps_paired=0,
+             posterior_crps_paired=2, crpss_vs_prior=np.nan, rmse=2, n_rmse=1, bias=2, n_cases=1),
+    ])
+    table = build_update_summary_table(events)
+    assert len(table) == 2
+    fit, withheld = table.itertuples(index=False)
+    assert fit.n_crps_pairs == 4
+    assert fit.prior_crps == pytest.approx(3)
+    assert fit.posterior_crps == pytest.approx(3)
+    assert fit.crpss_vs_prior == pytest.approx(0)
+    assert fit.posterior_rmse == pytest.approx(np.sqrt(7))
+    assert fit.posterior_mean_error == pytest.approx(-0.6)
+    assert fit.posterior_bias == pytest.approx(-1)
+    assert withheld.prior_crps == 0
+    assert withheld.posterior_crps == 2
+    assert pd.isna(withheld.crpss_vs_prior)
+
+    report = write_summary_markdown(
+        tmp_path, project_dir=tmp_path, benchmark_variables=["station_hs"], independent_variables=[],
+        project_summary=pd.DataFrame(), update_summary=table,
+    ).read_text()
+    assert "| Prior CRPS | Posterior CRPS | CRPSS relative to prior |" in report
+    assert "independent | 1 | 0.000 | 2.000 | — |" in report
 
 
 def test_write_plots_adds_zskill_third_panel_when_available(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -514,7 +579,9 @@ def test_write_plots_adds_zskill_third_panel_when_available(tmp_path: Path, monk
     def _spy_subplots(nrows, *args, **kwargs):
         recorded["nrows"] = nrows
         recorded["figsize"] = kwargs.get("figsize")
-        return original_subplots(nrows, *args, **kwargs)
+        fig, axes = original_subplots(nrows, *args, **kwargs)
+        recorded["axes"] = axes
+        return fig, axes
 
     monkeypatch.setattr(plt, "subplots", _spy_subplots)
 
@@ -527,6 +594,7 @@ def test_write_plots_adds_zskill_third_panel_when_available(tmp_path: Path, monk
     assert outputs["performance_scores"].is_file()
     assert set(outputs) == {"performance_scores"}
     assert not (project_dir / "results" / "paper").exists()
+    assert " ".join(recorded["axes"][0, 0].get_ylabel().split()) == "CRPSS relative to open loop"
     assert recorded["nrows"] == 3
     assert recorded["figsize"][1] == pytest.approx(
         plots_core.FIGHEIGHT_OVERVIEW_ROW * plots_core.STANDALONE_SCORE_PANEL_HEIGHT_FACTOR * 3.0
@@ -585,9 +653,9 @@ def test_write_plots_can_hide_station_swe_only_from_performance_scores_plot(
     captured: list[list[str]] = []
     original_score_legend_handles = plots_core.score_legend_handles
 
-    def _capture_score_legend_handles(variables: list[str], *, include_da_event: bool = True):
+    def _capture_score_legend_handles(variables: list[str], **kwargs):
         captured.append(list(variables))
-        return original_score_legend_handles(variables, include_da_event=include_da_event)
+        return original_score_legend_handles(variables, **kwargs)
 
     monkeypatch.setattr(plots_core, "score_legend_handles", _capture_score_legend_handles)
 
@@ -736,22 +804,13 @@ def test_write_plots_trims_to_da_window_and_drops_subtitle(tmp_path: Path, monke
     assert ax_crpss.get_title() == ""
     assert ax_ner.get_title() == ""
     assert ax_ner.get_xlabel() == ""
-    assert ax_crpss.get_ylabel() == "CRPSS"
+    assert " ".join(ax_crpss.get_ylabel().split()) == "CRPSS relative to prior"
     assert ax_ner.get_ylabel() == "NER"
-    crpss_ticks = [tick for tick in ax_crpss.get_yticks() if ax_crpss.get_ylim()[0] - 1e-9 <= tick <= ax_crpss.get_ylim()[1] + 1e-9]
-    assert len(crpss_ticks) >= 3
-    crpss_step = float(np.diff(crpss_ticks)[0])
-    assert any(crpss_step == pytest.approx(candidate) for candidate in CRPSS_AXIS_POLICY.preferred_steps)
-    crpss_data = np.concatenate([collection.get_offsets()[:, 1] for collection in ax_crpss.collections])
-    assert float(np.min(crpss_data)) > 0.0
-    expected_lower = np.floor(float(np.min(crpss_data)) / crpss_step) * crpss_step
-    expected_upper = min(
-        CRPSS_AXIS_POLICY.upper_cap if CRPSS_AXIS_POLICY.upper_cap is not None else np.inf,
-        np.ceil(float(np.max(crpss_data)) / crpss_step) * crpss_step,
-    )
-    assert ax_crpss.get_ylim()[0] == pytest.approx(expected_lower)
-    assert ax_crpss.get_ylim()[1] == pytest.approx(expected_upper)
-    assert ax_crpss.get_ylim()[0] >= 0.0
+    posterior = event_scores[event_scores["representation"] == "posterior"]
+    actual = np.concatenate([collection.get_offsets()[:, 1] for collection in ax_crpss.collections])
+    np.testing.assert_allclose(np.sort(actual), np.sort(posterior["crpss_vs_prior"]))
+    assert ax_crpss.get_ylim()[0] <= min(actual)
+    assert max(actual) <= ax_crpss.get_ylim()[1] <= 1.0
     assert 0.5 in list(ax_ner.get_yticks())
     x0, x1 = ax_crpss.get_xlim()
     first = mdates.date2num(pd.Timestamp("2023-01-02"))
@@ -778,7 +837,6 @@ def test_write_plots_trims_to_da_window_and_drops_subtitle(tmp_path: Path, monke
             )
     assert (pd.Timestamp("2023-01-02"), "#777777", "--", 1.0) in event_lines
     assert (pd.Timestamp("2023-01-03"), "#777777", "--", 1.0) in event_lines
-    assert set(label.get_text() for label in ax_crpss.get_yticklabels() if label.get_text()) <= {"0", "0.5", "1"}
     assert set(label.get_text() for label in ax_ner.get_yticklabels() if label.get_text()) <= {"0", "0.5", "1"}
     assert {text.get_text() for ax in label_axes for text in ax.texts} >= {"DA 1", "DA 2"}
     assert fig.subplotpars.bottom < 0.28

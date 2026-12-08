@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.legend_handler import HandlerBase
-from matplotlib.ticker import MultipleLocator
+from matplotlib.ticker import MaxNLocator, MultipleLocator
 
 from openamundsen_da.methods.viz.plots.theme import (
     FIGHEIGHT_OVERVIEW_ROW,
@@ -37,24 +37,32 @@ from openamundsen_da.methods.viz.common import (
 )
 from openamundsen_da.util.da_events import load_assimilation_events
 
-from openamundsen_da.benchmark.render.common import ensure_dir, variable_label, variable_style
+from openamundsen_da.benchmark.render.tables import daily_paired_crps
+from openamundsen_da.benchmark.render.common import STREAM_ORDER, ensure_dir, variable_label, variable_style
 
 
 _VARIABLE_ORDER = ("scf", "wet_snow", "wet_snow_line", "station_hs", "station_swe")
 _POINT_TYPE_ORDER = ("prior", "posterior")
-_STREAM_ORDER = ("assimilation_fit", "semi_independent", "independent")
+_DEFAULT_LEGEND_STREAMS = ("assimilation_fit", "semi_independent", "independent")
 _STREAM_MARKERS = {
     "assimilation_fit": "o",
     "semi_independent": "s",
     "independent": "^",
+    "withheld": "D",
+    "unused": "v",
+    "unknown": "P",
 }
 _STREAM_LABELS = {
     "assimilation_fit": "assimilation fit",
     "semi_independent": "semi-independent",
     "independent": "independent",
+    "withheld": "withheld",
+    "unused": "unused",
+    "unknown": "unknown",
 }
 _METRIC_PANEL_LABELS = {
-    "crpss": "CRPSS",
+    "crpss": "CRPSS relative to\nopen loop",
+    "crpss_vs_prior": "CRPSS relative\nto prior",
     "ner": "NER",
     "zskill": "zSkill",
 }
@@ -101,7 +109,8 @@ class _StageLegendHandler(HandlerBase):
         y0 = -ydescent
         y_mid = y0 + 0.5 * height
         artists = []
-        for artist, x_frac in zip(orig_handle, self._x_fracs):
+        positions = self._x_fracs if len(orig_handle) > 1 else (0.5,)
+        for artist, x_frac in zip(orig_handle, positions):
             marker_artist = Line2D(
                 [x0 + x_frac * width],
                 [y_mid],
@@ -213,7 +222,7 @@ def build_event_skill_plot_data(event_scores: pd.DataFrame, *, project_dir: Path
 
     analysis = event_scores[
         (event_scores["score_set"] == "analysis")
-        & (event_scores["stream"].isin(_STREAM_ORDER))
+        & (event_scores["stream"].isin(STREAM_ORDER))
         & (event_scores["representation"].isin(["prior", "posterior"]))
     ].copy()
     if not analysis.empty:
@@ -221,6 +230,11 @@ def build_event_skill_plot_data(event_scores: pd.DataFrame, *, project_dir: Path
         analysis = analysis[analysis["assimilation_date"].isin(valid_dates)].copy()
     prior = _reduce_daily_means(analysis[analysis["representation"] == "prior"], point_type="prior")
     posterior = _reduce_daily_means(analysis[analysis["representation"] == "posterior"], point_type="posterior")
+
+    if "crpss_vs_prior" in event_scores.columns:
+        keys = ["assimilation_date", "variable", "stream"]
+        daily = daily_paired_crps(analysis)
+        posterior = posterior.merge(daily[[*keys, "crpss_vs_prior"]], on=keys, how="left", validate="one_to_one")
 
     merged = pd.concat([prior, posterior], ignore_index=True)
     if merged.empty:
@@ -230,7 +244,7 @@ def build_event_skill_plot_data(event_scores: pd.DataFrame, *, project_dir: Path
         key=lambda series: (
             series.map(_sort_variable)
             if series.name == "variable"
-            else series.map(lambda value: _STREAM_ORDER.index(value))
+            else series.map(lambda value: STREAM_ORDER.index(value))
             if series.name == "stream"
             else series.map(lambda value: _POINT_TYPE_ORDER.index(value))
             if series.name == "point_type"
@@ -241,7 +255,7 @@ def build_event_skill_plot_data(event_scores: pd.DataFrame, *, project_dir: Path
 
 
 def _score_plot_metrics(points: pd.DataFrame) -> list[str]:
-    metrics = ["crpss", "ner"]
+    metrics = ["crpss_vs_prior" if "crpss_vs_prior" in points.columns else "crpss", "ner"]
     if "zskill" in points.columns:
         values = pd.to_numeric(points["zskill"], errors="coerce")
         if values.notna().any():
@@ -296,7 +310,7 @@ def compute_event_skill_plot_positions(points: pd.DataFrame, *, assimilation_dat
         if date_rows.empty:
             continue
         date_rows["_variable_order"] = date_rows["variable"].map(_sort_variable)
-        date_rows["_stream_order"] = date_rows["stream"].map(lambda value: _STREAM_ORDER.index(str(value)))
+        date_rows["_stream_order"] = date_rows["stream"].map(lambda value: STREAM_ORDER.index(str(value)))
         date_rows["_point_type_order"] = date_rows["point_type"].map(lambda value: _POINT_TYPE_ORDER.index(str(value)))
         date_rows = date_rows.sort_values(["_variable_order", "_stream_order", "_point_type_order"]).reset_index(drop=True)
         half_span = _date_half_span(assimilation_dates, idx)
@@ -329,8 +343,10 @@ def _metric_ylim(points: pd.DataFrame, metric: str) -> tuple[float, float]:
 
 
 def score_metric_ylim(points: pd.DataFrame, metric: str) -> tuple[float, float]:
-    if metric == "crpss":
+    if metric in {"crpss", "crpss_vs_prior"}:
         values = pd.to_numeric(points[metric], errors="coerce").to_numpy(dtype=float)
+        if metric == "crpss_vs_prior":
+            values = np.append(values, 0.0)  # Zero marks an update with unchanged CRPS.
         lower, upper, _ = bounded_metric_range(values, policy=CRPSS_AXIS_POLICY)
         return lower, upper
     return _metric_ylim(points, metric)
@@ -375,11 +391,14 @@ def _draw_metric_panel(
             zorder=2,
         )
 
+    points = points.dropna(subset=[metric])
+    if metric == "crpss_vs_prior" and points.empty:
+        ax.text(0.5, 0.5, "Prior-relative skill undefined", transform=ax.transAxes, ha="center")
     for point_type in _POINT_TYPE_ORDER:
         point_rows = points[points["point_type"] == point_type]
         if point_rows.empty:
             continue
-        for stream in _STREAM_ORDER:
+        for stream in STREAM_ORDER:
             stream_rows = point_rows[point_rows["stream"] == stream]
             if stream_rows.empty:
                 continue
@@ -411,9 +430,12 @@ def _apply_score_axis(ax, points: pd.DataFrame, metric: str) -> None:
     if np.isclose(lower, upper):
         upper = lower + step
     ax.set_ylim(lower, upper)
-    ax.yaxis.set_major_locator(MultipleLocator(step))
+    if metric == "crpss_vs_prior":
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
+    else:
+        ax.yaxis.set_major_locator(MultipleLocator(step))
+        apply_score_tick_labels(ax)
     apply_fraction_grid(ax, y_step=None)
-    apply_score_tick_labels(ax)
 
 
 def apply_score_tick_labels(ax) -> None:
@@ -448,7 +470,7 @@ def draw_score_metric_panel(
     )
 
 
-def _stage_legend_handle(point_type: str) -> _StageLegendHandle:
+def _stage_legend_handle(point_type: str, streams: tuple[str, ...]) -> _StageLegendHandle:
     is_posterior = point_type == "posterior"
     marker_face = "#000000" if is_posterior else "white"
     marker_edge = "#000000"
@@ -464,7 +486,7 @@ def _stage_legend_handle(point_type: str) -> _StageLegendHandle:
             markeredgewidth=_MARKER_EDGE_WIDTH,
             color="black",
         )
-        for stream in _STREAM_ORDER
+        for stream in streams[:3]
     )
     return _StageLegendHandle(artists, point_type)
 
@@ -495,7 +517,9 @@ def _da_event_legend_handle() -> Line2D:
     )
 
 
-def _score_legend_display_rows(variables: list[str], *, include_da_event: bool = True) -> list[list]:
+def _score_legend_display_rows(
+    variables: list[str], *, include_da_event: bool = True, streams: tuple[str, ...] = _DEFAULT_LEGEND_STREAMS
+) -> list[list]:
     if len(variables) > 6:
         raise ValueError(f"Score legend layout supports at most 6 variables, got {len(variables)}")
 
@@ -518,7 +542,10 @@ def _score_legend_display_rows(variables: list[str], *, include_da_event: bool =
         )
 
     variable_cols = (len(variable_handles) + 1) // 2
-    ncols = variable_cols + 3
+    stream_handles = [_stream_legend_handle(stream) for stream in streams]
+    if include_da_event:
+        stream_handles.append(_da_event_legend_handle())
+    ncols = variable_cols + 1 + (len(stream_handles) + 1) // 2
     spacer = _LegendSpacerHandle()
     rows = [[spacer for _ in range(ncols)] for _ in range(2)]
 
@@ -528,13 +555,10 @@ def _score_legend_display_rows(variables: list[str], *, include_da_event: bool =
         rows[row][col] = handle
 
     stage_col = variable_cols
-    rows[0][stage_col] = _stage_legend_handle("posterior")
-    rows[1][stage_col] = _stage_legend_handle("prior")
-    rows[0][stage_col + 1] = _stream_legend_handle("assimilation_fit")
-    rows[1][stage_col + 1] = _stream_legend_handle("semi_independent")
-    rows[0][stage_col + 2] = _stream_legend_handle("independent")
-    if include_da_event:
-        rows[1][stage_col + 2] = _da_event_legend_handle()
+    rows[0][stage_col] = _stage_legend_handle("posterior", streams)
+    rows[1][stage_col] = _stage_legend_handle("prior", streams)
+    for index, handle in enumerate(stream_handles):
+        rows[index % 2][stage_col + 1 + index // 2] = handle
 
     return rows
 
@@ -561,9 +585,11 @@ def score_legend_handler_map() -> dict[type, HandlerBase]:
     }
 
 
-def score_legend_handles(variables: list[str], *, include_da_event: bool = True) -> list:
+def score_legend_handles(
+    variables: list[str], *, include_da_event: bool = True, streams: tuple[str, ...] = _DEFAULT_LEGEND_STREAMS
+) -> list:
     return _flatten_legend_rows_for_column_major(
-        _score_legend_display_rows(variables, include_da_event=include_da_event)
+        _score_legend_display_rows(variables, include_da_event=include_da_event, streams=streams)
     )
 
 
@@ -643,7 +669,9 @@ def _write_event_skill_figure(
         if label_axis is not None:
             label_axes.append(label_axis)
 
-    legend_handles = score_legend_handles(variables)
+    plotted_streams = set(points["stream"])
+    streams = tuple(stream for stream in STREAM_ORDER if stream in plotted_streams)
+    legend_handles = score_legend_handles(variables, streams=streams)
     fig.legend(
         handles=legend_handles,
         handler_map=score_legend_handler_map(),

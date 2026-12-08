@@ -111,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the accepted leaf project YAMLs.
 
 ### Fixed
+- Classify station benchmark scores using actual participation and explicit planner reservations. Report other unused readings and cases with incomplete participation records separately.
 - Include the station records openAMUNDSEN needs to aggregate the first
   model timestep of each propagation window. This can change simulated
   values when the station data have a finer interval than the model.

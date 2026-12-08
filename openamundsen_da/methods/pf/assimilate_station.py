@@ -45,6 +45,7 @@ class ActiveStation:
     obs_time: pd.Timestamp
     obs_time_offset_seconds: float
     obs_source_times: tuple[pd.Timestamp, ...]
+    obs_source_values: tuple[float, ...]
     obs_value: float
     station_uncertainty_pct: float
     uncertainty_source: str
@@ -224,6 +225,7 @@ def _build_active_stations(
                 obs_time=obs_time,
                 obs_time_offset_seconds=obs_time_offset_seconds,
                 obs_source_times=obs_match.source_times,
+                obs_source_values=obs_match.source_values,
                 obs_value=float(obs_value),
                 station_uncertainty_pct=float(sigma_terms.station_uncertainty_pct),
                 uncertainty_source=sigma_terms.uncertainty_source,
@@ -395,10 +397,9 @@ def assimilate_station_for_date(
                     "station_uncertainty_pct": station.station_uncertainty_pct,
                     "uncertainty_source": station.uncertainty_source,
                     "single_station_inflated": bool(station.single_station_inflated),
-                    "matched_obs_time": (
-                        station.obs_time.isoformat(sep=" ") if evidence_only
-                        else station.obs_time.strftime("%Y-%m-%d %H:%M:%S")
-                    ),
+                    "matched_obs_time": station.obs_time.isoformat(sep=" "),
+                    "obs_source_times": "|".join(t.isoformat() for t in station.obs_source_times),
+                    "obs_source_values": "|".join(str(v) for v in station.obs_source_values),
                     "obs_time_offset_seconds": station.obs_time_offset_seconds,
                     "matched_model_time": pd.Timestamp(model_time).strftime("%Y-%m-%d %H:%M:%S"),
                     "model_time_offset_seconds": model_time_offset_seconds,
@@ -409,9 +410,6 @@ def assimilate_station_for_date(
             )
 
     diagnostics_df = pd.DataFrame(diagnostics_rows)
-    if evidence_only and not diagnostics_df.empty:
-        sources = {st.station_id: "|".join(t.isoformat() for t in st.obs_source_times) for st in active_stations}
-        diagnostics_df["obs_source_times"] = diagnostics_df["station_id"].map(sources)
     if diagnostics_df.empty:
         diagnostics_df = pd.DataFrame(columns=["unit_id", "station_id", "member_id", "log_likelihood"])
     transfer_diagnostics = None
