@@ -35,6 +35,7 @@ from openamundsen_da.io.paths import (
 )
 from openamundsen_da.util.loguru_utils import configure_cli_logger
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.forcing_persistence import uses_evolving_forcing
 from openamundsen_da.util.ts import (
     apply_window,
     resample_and_smooth,
@@ -53,6 +54,7 @@ from openamundsen_da.methods.viz.plots.common import (
     save_figure_png,
     set_matplotlib_text_black,
 )
+from openamundsen_da.util.meteo import consumed_station_values, station_aggregation_clock
 from openamundsen_da.methods.viz.plots.ensemble_meta import load_stations_table
 
 _FORCING_FIGSIZE_FULL = (11.5, 7.2)
@@ -186,12 +188,12 @@ def cli_main(argv: Iterable[str] | None = None, *, configure_logger: bool = True
     else:
         da = _read_yaml_file(project_yaml).get("data_assimilation", {})
     terrain = da.get("spatial_mode") == "semi_distributed"
-    walk = "random_walk" in da or da.get("method") == "particle_batch_smoother"
-    if terrain or walk:
+    evolving = uses_evolving_forcing(da)
+    if terrain or evolving:
         from openamundsen_da.methods.viz.plots.terrain_diagnostics import plot_terrain_forcing
 
         plot_terrain_forcing(args.step_dir, args.output_dir or forcing_plot_dir(args.step_dir),
-                            ensemble=args.ensemble, backend=args.backend, walk=walk, terrain=terrain)
+                            ensemble=args.ensemble, backend=args.backend, walk=evolving, terrain=terrain)
         return 0
     start = datetime.strptime(args.start_date, "%Y-%m-%d") if args.start_date else None
     end = datetime.strptime(args.end_date, "%Y-%m-%d") if args.end_date else None
@@ -236,12 +238,14 @@ def cli_main(argv: Iterable[str] | None = None, *, configure_logger: bool = True
     step_name = Path(args.step_dir).name
     effective_title = f"{args.title} | {step_name}" if args.title else step_name
 
+    clock = station_aggregation_clock(Path(args.step_dir))
     for fname in station_files:
         # Read open_loop (if present)
         ol_df: Optional[pd.DataFrame] = None
         if ol_dir is not None:
             try:
                 ol_df = _read_station_series(ol_dir / fname, args.time_col, args.temp_col, args.precip_col)
+                ol_df = consumed_station_values(ol_df, clock)
                 agg_map = {}
                 if args.temp_col in ol_df.columns:
                     agg_map[args.temp_col] = "mean"
@@ -261,6 +265,7 @@ def cli_main(argv: Iterable[str] | None = None, *, configure_logger: bool = True
                 continue
             try:
                 d = _read_station_series(p, args.time_col, args.temp_col, args.precip_col)
+                d = consumed_station_values(d, clock)
                 agg_map = {}
                 if args.temp_col in d.columns:
                     agg_map[args.temp_col] = "mean"

@@ -7,7 +7,10 @@ import math
 from pathlib import Path
 from typing import Any
 
-from openamundsen_da.planner.validation import planner_input_paths, project_event_rows, reviewed_schedule
+from openamundsen_da.core.forcing_persistence import pf_forcing_mode, validate_forcing_persistence
+from openamundsen_da.planner.validation import (
+    planner_input_paths, project_event_rows, requires_assimilation_events, reviewed_schedule,
+)
 from openamundsen_da.terrain_units import terrain_unit_config
 from openamundsen_da.exceptions import ProjectValidationError
 from openamundsen_da.io.paths import find_project_yaml, find_setup_yaml
@@ -33,6 +36,7 @@ _DA_KEYS = {
     "assimilation_events",
     "observation_planner",
     "benchmark",
+    "forcing_persistence",
     "forcing_region_id",
     "ensemble_diversity",
     "h_of_x",
@@ -170,12 +174,14 @@ def _nonnegative_seed(mapping: dict[str, Any], key: str, *, path: str, errors: l
         errors.append(f"{path}.{key} must be non-negative")
 
 
-def validate_random_walk(da: dict[str, Any], setup: dict[str, Any]) -> None:
+def validate_forcing_evolution(da: dict[str, Any], setup: dict[str, Any]) -> None:
     """Validate opt-in forcing evolution against the owning model clock."""
+    if "forcing_persistence" in da or da.get("method") == "particle_batch_smoother":
+        validate_forcing_persistence(da)
     if "forcing_region_id" in da:
         region = da["forcing_region_id"]
-        if "random_walk" not in da or not isinstance(region, str) or not region.strip():
-            raise ValueError("forcing_region_id requires a random_walk and a non-empty string ID")
+        if pf_forcing_mode(da) is None or not isinstance(region, str) or not region.strip():
+            raise ValueError("forcing_region_id requires random_walk or forcing_persistence and a non-empty string ID")
     if "random_walk" in da:
         from openamundsen_da.core.random_walk import WalkConfig
         from openamundsen_da.util.observation_time import parse_model_timestep
@@ -185,12 +191,14 @@ def validate_random_walk(da: dict[str, Any], setup: dict[str, Any]) -> None:
         WalkConfig.parse(da["random_walk"], timestep)
 
 
+validate_random_walk = validate_forcing_evolution
+
+
 def _validate_method(da, setup, run_mode, errors):
     method = da.get("method", "particle_filter")
-    if method not in ("particle_filter", "particle_batch_smoother"):
-        errors.append("data_assimilation.method must be particle_filter or particle_batch_smoother")
+    if method not in ("particle_filter", "particle_batch_smoother", "ensemble_open_loop"):
+        errors.append("data_assimilation.method must be particle_filter, particle_batch_smoother or ensemble_open_loop")
     if method == "particle_batch_smoother":
-        from openamundsen_da.core.forcing_persistence import validate_pbs_forcing
         from openamundsen_da.methods.pbs.summaries import validate_summary_grids
         from openamundsen_da.methods.pbs.windows import water_year_start
 
@@ -202,7 +210,6 @@ def _validate_method(da, setup, run_mode, errors):
                           path="particle_batch_smoother", errors=errors)
             try:
                 water_year_start(options)
-                validate_pbs_forcing(da)
                 validate_summary_grids(setup)
             except ValueError as exc:
                 errors.append(str(exc))
@@ -216,7 +223,12 @@ def _validate_method(da, setup, run_mode, errors):
             errors.append("The PBS retains member trajectories and requires output.retention: full")
         if run_mode != "single":
             errors.append("The PBS requires a single project in domain_wide or semi_distributed spatial mode")
-    elif "particle_batch_smoother" in da:
+    if method == "ensemble_open_loop":
+        if "rejuvenation" in da or "resampling" in da:
+            errors.append("Remove PF resampling and rejuvenation settings for ensemble_open_loop")
+        if run_mode != "single":
+            errors.append("ensemble_open_loop requires run_mode: single")
+    if method != "particle_batch_smoother" and "particle_batch_smoother" in da:
         errors.append("particle_batch_smoother settings require method: particle_batch_smoother")
 
 
@@ -232,10 +244,10 @@ def _validate_ensemble_stages(da: dict[str, Any], *, errors: list[str]) -> None:
     for key in ("sigma_t", "sigma_p", "sigma_rh", "sigma_sw"):
         _finite_number(prior, key, path=prior_path, errors=errors, minimum=0.0)
 
-    if da.get("method") == "particle_batch_smoother":
+    if da.get("method") in ("particle_batch_smoother", "ensemble_open_loop"):
         return
 
-    if "rejuvenation" in da or "random_walk" not in da:
+    if "rejuvenation" in da or pf_forcing_mode(da) is None:
         rejuvenation_path = "project.data_assimilation.rejuvenation"
         rejuvenation = _mapping(da.get("rejuvenation"), path=rejuvenation_path, errors=errors)
         if "rebase_open_loop" in rejuvenation:
@@ -376,7 +388,7 @@ def _validate_observation_product(
         _required(classes, key, path=f"{path}.classes", errors=errors)
 
 
-def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
+def _validate_events(project: dict[str, Any], project_dir: Path, *, errors: list[str]) -> set[str]:
     da = _mapping(project.get("data_assimilation"), path="project.data_assimilation", errors=errors)
     _unknown_keys(da, _DA_KEYS, path="project.data_assimilation", errors=errors)
     spatial_mode = da.get("spatial_mode", "domain_wide")
@@ -406,8 +418,14 @@ def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
             path="project.data_assimilation.restart",
             errors=errors,
         )
-    raw_events = da.get("assimilation_events")
-    if not isinstance(raw_events, list) or (not raw_events and da.get("method") != "particle_batch_smoother"):
+    try:
+        raw_events = project_event_rows(project_dir, project)
+    except (ValueError, OSError, TypeError, AttributeError) as exc:
+        errors.append(str(exc))
+        return set()
+    if reviewed_schedule(da):
+        da["assimilation_events"] = raw_events
+    if not isinstance(raw_events, list) or (not raw_events and requires_assimilation_events(da)):
         errors.append("project.data_assimilation.assimilation_events must be a non-empty list")
         return set()
 
@@ -452,6 +470,8 @@ def _validate_events(project: dict[str, Any], *, errors: list[str]) -> set[str]:
 
 def _validate_uncertainty(project: dict[str, Any], variables: set[str], setup_dir: Path, errors: list[str]) -> None:
     da = project.get("data_assimilation") if isinstance(project.get("data_assimilation"), dict) else {}
+    if da.get("method") == "ensemble_open_loop" and "uncertainty" not in da:
+        return
     uncertainty = _mapping(da.get("uncertainty"), path="project.data_assimilation.uncertainty", errors=errors)
     required_products = set()
     if "scf" in variables:
@@ -545,20 +565,38 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
     if isinstance(da_section, dict) and reviewed_schedule(da_section):
         try:
             planner_inputs = planner_input_paths(resolved_project, da_section)
-            da_section["assimilation_events"] = project_event_rows(resolved_project, project)
         except (ValueError, OSError, TypeError, AttributeError) as exc:
             errors.append(str(exc))
-    variables = _validate_events(project, errors=errors)
+    variables = _validate_events(project, resolved_project, errors=errors)
     da = project.get("data_assimilation") if isinstance(project.get("data_assimilation"), dict) else {}
+    if isinstance(da.get("output"), dict) and "verification" in da["output"]:
+        from openamundsen_da.util.verification_times import matched_verification_times
+
+        try:
+            if matched_verification_times(project, setup):
+                from openamundsen_da.benchmark.optical_reference import optical_model_operator
+
+                optical_model_operator(resolved_project)
+                station_transfer_depth_output(grids, purpose="Snow-presence verification")
+        except ValueError as exc:
+            errors.append(str(exc))
+    benchmark = da.get("benchmark")
+    if isinstance(benchmark, dict) and "optical_reference" in benchmark:
+        from openamundsen_da.benchmark.optical_reference import parse_optical_reference
+
+        try:
+            parse_optical_reference(benchmark)
+        except ValueError as exc:
+            errors.append(str(exc))
     try:
         if station_transfer_config(da) is not None and "station_hs" in variables:
             station_transfer_depth_output(grids)
     except ValueError as exc:
         errors.append(str(exc))
     try:
-        validate_random_walk(da, setup)
+        validate_forcing_evolution(da, setup)
     except ValueError as exc:
-        errors.append(f"project.data_assimilation.random_walk: {exc}")
+        errors.append(f"project.data_assimilation: {exc}")
     _validate_method(da, setup, run_mode, errors)
     _validate_ensemble_stages(da, errors=errors)
     diversity = da.get("ensemble_diversity", False)
@@ -576,16 +614,18 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
         except ValueError as exc:
             errors.append(str(exc))
     _validate_likelihood(da, variables, errors=errors)
-    obs = _mapping(project.get("obs"), path="project.obs", errors=errors)
+    reference = da.get("method") == "ensemble_open_loop"
+    obs = _mapping(project.get("obs", {} if reference else None), path="project.obs", errors=errors)
     _unknown_keys(obs, _OBS_KEYS, path="project.obs", errors=errors)
-    stations = _mapping(obs.get("stations"), path="project.obs.stations", errors=errors)
-    _unknown_keys(stations, _OBS_STATION_KEYS, path="project.obs.stations", errors=errors)
-    _contained_path(
-        setup_dir,
-        _required(stations, "dir", path="project.obs.stations", errors=errors),
-        path="project.obs.stations.dir",
-        errors=errors,
-    )
+    if not reference or "stations" in obs:
+        stations = _mapping(obs.get("stations"), path="project.obs.stations", errors=errors)
+        _unknown_keys(stations, _OBS_STATION_KEYS, path="project.obs.stations", errors=errors)
+        _contained_path(
+            setup_dir,
+            _required(stations, "dir", path="project.obs.stations", errors=errors),
+            path="project.obs.stations.dir",
+            errors=errors,
+        )
     if "scf" in variables:
         _validate_observation_product(
             name="snowcover",
@@ -634,4 +674,4 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
     )
 
 
-__all__ = ["ProjectConfiguration", "load_project_configuration", "validate_random_walk"]
+__all__ = ["ProjectConfiguration", "load_project_configuration", "validate_forcing_evolution", "validate_random_walk"]

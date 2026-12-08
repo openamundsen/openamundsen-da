@@ -12,6 +12,11 @@ and the outputs for the configured method. For particle batch smoothing,
 `results/pbs/windows.json` indexes each window's daily grids, terminal weights,
 snow storage and figure report. See the [smoother output table]({{ site.baseurl }}{% link guides/configuration.md %}#particle-batch-smoothing).
 
+Particle filter projects can also request a gridded snow-presence probability
+at verification times. Each NetCDF contains one weighted ensemble probability
+field on the model grid at the matched model timestep. See [verification
+times and output configuration]({{ site.baseurl }}{% link guides/configuration.md %}#snow-presence-probabilities-at-verification-times).
+
 ## Run manifest
 
 `results/run_manifest.json` records configuration and input hashes, the
@@ -108,6 +113,17 @@ To place the terrain map alongside other project maps, add a panel with
 `kind: terrain_units` at the desired row and column in `maps.yml`. The panel
 supports the usual scale bar and station-marker options.
 [Terrain unit configuration]({{ site.baseurl }}{% link guides/configuration.md %}#terrain-units)
+
+For a single project or subdomain leaf with `benchmark.optical_reference`
+configured, the generated SCF update map shows the open-loop class, prior and
+posterior snow probabilities, and the observed binary snow class at the
+acquisition-matched model time. All four panels use the cells scored under
+the primary FSC and coverage thresholds. Custom maps can request the same
+fields with `kind: optical_update` and `source: open_loop_binary`,
+`prior_probability`, `posterior_probability` or `observed_binary`. The top-level
+subdomain map retains the satellite FSC panel because each leaf has its own
+update weights and time window. For continuous satellite FSC in a custom
+map, use `kind: fsc` and omit `source`.
 
 ### Terrain ensemble diversity
 

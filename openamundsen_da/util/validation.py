@@ -12,7 +12,7 @@ import rasterio
 from rasterio.warp import transform as transform_coordinates
 
 from openamundsen_da.util.station_transfer_config import station_transfer_depth_output, validate_protected_station_count
-from openamundsen_da.observer.fraction_obs import resolve_obs_product_tag
+from openamundsen_da.observer.fraction_obs import build_obs_candidate_paths, resolve_obs_product_tag
 from openamundsen_da.util.station_da import (
     StationAssimilationConfig,
     is_station_variable,
@@ -97,6 +97,7 @@ def _validate_station_identity_contract(
     setup_cfg: dict,
     obs_dir: Path,
     metadata_path: Path,
+    include_da_stations: bool = True,
 ) -> list[str]:
     """Return errors for active station IDs lacking observations or model points."""
 
@@ -117,7 +118,7 @@ def _validate_station_identity_contract(
     active_ids = {
         str(station_id)
         for station_id, row in metadata.iterrows()
-        if bool(row.get("use_for_da", True)) or bool(row.get("use_for_benchmark", True))
+        if bool(row.get("use_for_benchmark", True)) or (include_da_stations and bool(row.get("use_for_da", True)))
     }
     if not active_ids:
         return []
@@ -164,8 +165,8 @@ def _read_station_value_series(csv_path: Path, value_column: str) -> pd.Series:
     )
 
 
-def _validate_depth_output_time(
-    setup_cfg: dict, step_cfg: dict, step_start: datetime, event_time: datetime,
+def validate_depth_output_time(
+    setup_cfg: dict, step_cfg: dict, step_start: datetime, event_time: datetime, *, purpose: str = "Station transfer",
 ) -> None:
     """Check that the configured grid is written on this step's exact model timestamp."""
     from openamundsen.conf import _parse_end_date
@@ -173,14 +174,14 @@ def _validate_depth_output_time(
 
     model_cfg = merge_configs(setup_cfg, {}, step_cfg)
     grids = (model_cfg.get("output_data") or {}).get("grids") or {}
-    field = station_transfer_depth_output(grids)
+    field = station_transfer_depth_output(grids, purpose=purpose)
     if grids.get("format") == "geotiff" and (event_time.second or event_time.microsecond):
-        raise ValueError(f"GeoTIFF model grids cannot resolve a subminute station event at {event_time}")
+        raise ValueError(f"GeoTIFF model grids cannot resolve a subminute event at {event_time} ({purpose})")
     timestep = parse_model_timestep(model_cfg["timestep"])
     end_date = _parse_end_date(model_cfg["end_date"], model_cfg["timestep"])
     dates = pd.date_range(step_start, end_date, freq=timestep)
     if event_time not in dates:
-        raise ValueError(f"Station transfer time {event_time} is outside the step's model timestamps")
+        raise ValueError(f"{purpose} time {event_time} is outside the step's model timestamps")
     if "dates" in field:
         outputs = pd.DatetimeIndex(pd.to_datetime(field["dates"]))
     elif "freq" in field:
@@ -191,7 +192,7 @@ def _validate_depth_output_time(
     else:
         return
     if event_time not in outputs:
-        raise ValueError(f"Station transfer requires snowdepth_instantaneous at {event_time}, outside its output schedule")
+        raise ValueError(f"{purpose} requires snowdepth_instantaneous at {event_time}, outside its output schedule")
 
 
 def _validate_station_event_time_support(
@@ -246,7 +247,7 @@ def _validate_station_event_time_support(
         transfer = station_cfg.transfer if event.variable == "station_hs" else None
         if transfer is not None:
             try:
-                _validate_depth_output_time(setup_cfg, step_cfg, step_start, event_time)
+                validate_depth_output_time(setup_cfg, step_cfg, step_start, event_time)
             except (KeyError, ValueError, TypeError) as exc:
                 errors.append(f"{step.name}: {exc}")
                 continue
@@ -353,6 +354,17 @@ def validate_assimilation_requirements(
     batch = da_cfg.get("method") == "particle_batch_smoother"
     event_steps = window_steps_for_events(steps, events) if batch else steps[:-1]
     bench_cfg = da_cfg.get("benchmark") or {}
+    check_optical = needs_scf and not batch and isinstance(bench_cfg, dict) and "optical_reference" in bench_cfg
+    if check_optical:
+        from openamundsen_da.benchmark.optical_reference import optical_model_operator, optical_scene_identity
+
+        try:
+            optical_model_operator(project_dir)
+        except (TypeError, ValueError) as exc:
+            errors.append(str(exc))
+        for event in events[len(event_steps):]:
+            if event.variable == "scf":
+                errors.append(f"Optical update on {event.date} requires a prepared assimilation step")
     benchmark_variables = set()
     if isinstance(bench_cfg, dict):
         for raw in bench_cfg.get("independent_variables") or []:
@@ -398,6 +410,7 @@ def validate_assimilation_requirements(
                             setup_cfg=proj_cfg,
                             obs_dir=station_cfg.obs_dir,
                             metadata_path=station_cfg.metadata_path,
+                            include_da_stations=da_cfg.get("method") != "ensemble_open_loop",
                         )
                     )
                     errors.extend(
@@ -420,12 +433,23 @@ def validate_assimilation_requirements(
             continue
 
         prod_tag = ev.product or resolve_obs_product_tag(ev.variable, setup_dir=setup_dir, project_dir=project_dir)
-        base_name = f"obs_{ev.variable}_{ev.date.strftime('%Y%m%d')}.csv"
-        prod_name = f"obs_{ev.variable}_{prod_tag}_{ev.date.strftime('%Y%m%d')}.csv"
-        candidates = [step_dir / "obs" / base_name, step_dir / "obs" / prod_name]
-        if not any(p.is_file() for p in candidates):
+        candidates = build_obs_candidate_paths(
+            step_dir=step_dir, variable=ev.variable, date=datetime.combine(ev.date, datetime.min.time()), product=prod_tag,
+        )
+        verify_scene = check_optical and ev.variable == "scf"
+        if verify_scene and ((da_cfg.get("uncertainty") or {}).get("scf") or {}).get("enabled", False):
+            # The SCF likelihood uses only the product-tagged CSV when uncertainty is enabled.
+            candidates = candidates[1:]
+        observation = next((path for path in candidates if path.is_file()), None)
+        if observation is None:
             expect = " or ".join(p.name for p in candidates)
             errors.append(f"{step_dir.name}: missing obs CSV for {ev.variable} ({ev.product}) on {ev.date} -> expected {expect}")
+
+        elif verify_scene:
+            try:
+                optical_scene_identity(pd.read_csv(observation), event_date=ev.date)
+            except ValueError as exc:
+                errors.append(f"{observation}: {exc}")
 
     if errors:
         raise ValueError("Config/obs/output validation failed:\n- " + "\n- ".join(errors))

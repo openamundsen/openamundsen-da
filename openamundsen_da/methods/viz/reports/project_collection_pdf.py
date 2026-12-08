@@ -4,6 +4,7 @@ import argparse
 import re
 from collections import Counter
 from dataclasses import dataclass
+from math import isinf
 from pathlib import Path
 from textwrap import wrap
 from typing import Any, Callable, Iterable, TypeVar
@@ -16,6 +17,8 @@ from matplotlib.figure import Figure
 from loguru import logger
 from PIL import Image
 
+from openamundsen_da.core.forcing_persistence import validate_forcing_persistence
+from openamundsen_da.core.random_walk import VARIABLES
 from openamundsen_da.io.paths import (
     find_project_yaml,
     find_setup_yaml,
@@ -430,6 +433,13 @@ def collect_project_report_summary(project_dir: Path) -> ProjectReportSummary:
     if "random_walk" in da_cfg:
         interval = da_cfg["random_walk"]["interval"]
         forcing_transition = f"Forcing at restart: inherited random walk (interval: {interval})"
+    elif "forcing_persistence" in da_cfg:
+        hours = validate_forcing_persistence(da_cfg)
+        settings = ", ".join(
+            f"{variable.replace('_', ' ')} {'fixed' if isinf(duration) else f'AR(1) {duration:g} h'}"
+            for variable, duration in zip(VARIABLES, hours, strict=True)
+        )
+        forcing_transition = f"Forcing at restart: inherited corrections ({settings})"
     elif spatial_mode == "semi_distributed":
         forcing_transition = "Forcing at restart: inherit the selected parent's corrections per terrain unit"
     else:
@@ -438,6 +448,21 @@ def collect_project_report_summary(project_dir: Path) -> ProjectReportSummary:
                 rejuvenation_cfg, ("sigma_t", "sigma_p", "sigma_rh", "sigma_sw", "seed", "rebase_open_loop"),
             )
         )
+
+    if da_cfg.get("method") == "ensemble_open_loop":
+        sections = (
+            ProjectReportSection("Open-loop ensemble", (
+                f"Project: {project_dir.name}",
+                f"Period: {_format_value(cfg.get('start_date'))} to {_format_value(cfg.get('end_date'))}",
+                "Members propagate without assimilation and retain equal weights (1/N).",
+                "The deterministic control is a separate trajectory.",
+                "Prior forcing: " + _format_mapping_values(prior_cfg, ("ensemble_size", "random_seed")),
+                "Prior spread: " + _format_mapping_values(prior_cfg, ("sigma_t", "mu_p", "sigma_p", "sigma_rh", "sigma_sw")),
+            )),
+            _setup_yaml_summary_section(project_dir),
+            ProjectReportSection("Computing Cost", _computing_cost_lines(_read_perf_stats(project_dir))),
+        )
+        return ProjectReportSummary(project_dir=project_dir, project_yaml=project_yaml, sections=sections)
 
     likelihood_lines = []
     for key in ("scf", "wet_snow", "wet_snow_line"):

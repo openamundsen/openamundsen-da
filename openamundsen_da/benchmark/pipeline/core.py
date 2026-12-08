@@ -8,6 +8,8 @@ from typing import Iterable
 
 from loguru import logger
 
+from openamundsen_da.benchmark.optical_reference import read_optical_reference
+from openamundsen_da.benchmark.optical_scores import write_optical_update_scores
 from openamundsen_da.benchmark.aggregate import aggregate_scores, build_case_scores, enrich_case_scores, reliability_rows
 from openamundsen_da.benchmark.extract import (
     analysis_event_contexts,
@@ -124,6 +126,11 @@ def load_benchmark_config(project_dir: Path) -> BenchmarkConfig:
         performance_scores_exclude_variables=performance_scores_exclude_variables,
         score_station_sigma_threshold=score_station_sigma_threshold,
     )
+
+
+def project_benchmark_enabled(da: dict) -> bool:
+    """Open-loop ensembles can run without observations or request independent benchmarks."""
+    return da.get("method") != "ensemble_open_loop" or bool((da.get("benchmark") or {}).get("independent_variables"))
 
 
 def automatic_benchmark_variables(project_dir: Path) -> list[str]:
@@ -338,6 +345,17 @@ def run_project_benchmark(
     )
 
     outputs: dict[str, Path] = {}
+    optical_scores = None
+    if "scf" in benchmark_variables:
+        optical = read_optical_reference(project_dir)
+        if optical is not None:
+            optical_scores = write_optical_update_scores(
+                project_dir=project_dir, setup_dir=resolved_setup_dir, results_dir=results_dir, settings=optical,
+            )
+    if optical_scores is None:
+        (results_dir / "optical_update_brier.csv").unlink(missing_ok=True)
+    else:
+        outputs["optical_update_brier"] = optical_scores
     outputs.update(write_case_tables(results_dir, case_scores))
     outputs.update(
         write_score_tables(

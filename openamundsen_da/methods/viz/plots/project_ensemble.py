@@ -44,7 +44,9 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 import pandas as pd
 from loguru import logger
 
+from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.io.paths import (
+    find_project_yaml,
     default_results_dir,
     list_member_dirs,
     list_steps_sorted,
@@ -108,6 +110,7 @@ from openamundsen_da.methods.viz.plots.common import (
 from openamundsen_da.methods.viz.plots.ensemble_meta import load_stations_table_from_steps
 from openamundsen_da.util.station_da import station_observation_csvs
 from openamundsen_da.util.point_output import compact_point_members, load_compact_point_series
+from openamundsen_da.util.meteo import consumed_station_values, station_aggregation_clock
 from openamundsen_da.util.forcing_output import (
     uses_model_side_forcing,
     compact_forcing_members,
@@ -274,13 +277,14 @@ def _build_station_result_legend(
     band_color: str,
     show_ensemble_summary: bool = True,
     show_da_event: bool = True,
+    reference: bool = False,
 ) -> None:
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
 
     handles = []
     if show_open_loop:
-        handles.append(Line2D([0], [0], color="black", lw=LW_OPEN, label="open loop"))
+        handles.append(Line2D([0], [0], color="black", lw=LW_OPEN, label="deterministic control" if reference else "open loop"))
     if show_station_observation:
         handles.append(
             Line2D(
@@ -299,7 +303,7 @@ def _build_station_result_legend(
                 edgecolor=band_color,
                 linewidth=1.2,
                 alpha=BAND_ALPHA,
-                label="ensemble (with mean)",
+                label="open-loop ensemble (with mean)" if reference else "ensemble (with mean)",
             )
         )
     if show_da_event:
@@ -328,7 +332,12 @@ def _standalone_result_title(
     var_key: str,
     station_label: str,
     show_station_observation: bool,
+    reference: bool = False,
 ) -> str:
+    if reference:
+        metric = "SWE" if var_key == "swe" else "Snow depth"
+        location = "ROI mean" if token in {"point_swe_roi", "point_snow_depth_roi"} else station_label
+        return f"{metric}, {location} - open-loop ensemble"
     if token == "point_swe_roi":
         return "Mean SWE (roi) - openAMUNDSEN ensemble and open loop"
     if token == "point_snow_depth_roi":
@@ -574,6 +583,7 @@ def plot_setup_forcing(
     member_label_map = _build_member_label_map(steps)
     assim_dates = _assimilation_event_dates(setup_dir)
 
+    forcing_clocks = {st.path: station_aggregation_clock(st.path) for st in steps}
     for fname in station_files:
         # Collect series per member across all steps
         member_series_temp: List[pd.Series] = []
@@ -593,6 +603,7 @@ def plot_setup_forcing(
                 if csv_path.is_file():
                     try:
                         df = read_timeseries_csv(csv_path, date_col, [temp_col, precip_col])
+                        df = consumed_station_values(df, forcing_clocks[st.path])
                         df = resample_and_smooth(df, resample, None, rolling)
                         df = apply_window(df, start_date, end_date)
                         if temp_col in df.columns:
@@ -620,6 +631,7 @@ def plot_setup_forcing(
                     continue
                 try:
                     df = read_timeseries_csv(csv_path, date_col, [temp_col, precip_col])
+                    df = consumed_station_values(df, forcing_clocks[st.path])
                     df = resample_and_smooth(df, resample, None, rolling)
                     df = apply_window(df, start_date, end_date)
                     if temp_col in df.columns:
@@ -837,8 +849,14 @@ def plot_setup_results(
         mode = "members"
 
     assim_dates = _assimilation_event_dates(setup_dir)
+    try:
+        project_yaml = find_project_yaml(setup_dir)
+    except FileNotFoundError:
+        reference = False
+    else:
+        reference = ((_read_yaml_file(project_yaml) or {}).get("data_assimilation") or {}).get("method") == "ensemble_open_loop"
     station_assim_dates = _station_assimilation_dates(setup_dir, var_col)
-    standalone_assim_dates = _standalone_assimilation_dates(steps, assim_dates)
+    standalone_assim_dates = [] if reference else _standalone_assimilation_dates(steps, assim_dates)
 
     # Effective setup window from step configs if not explicitly provided
     setup_start: Optional[datetime] = None
@@ -852,6 +870,12 @@ def plot_setup_results(
             setup_end = max(ends)
     effective_start = start_date or setup_start
     effective_end = end_date or setup_end
+
+    def transform_result(series: pd.Series) -> pd.Series:
+        frame = resample_and_smooth(
+            series.to_frame(var_col), resample, {var_col: resample_agg} if resample else None, rolling,
+        )
+        return apply_window(frame, effective_start, effective_end)[var_col]
 
     # Determine available stations from first step that has results
     point_files: List[str] = []
@@ -877,6 +901,11 @@ def plot_setup_results(
     out_root.mkdir(parents=True, exist_ok=True)
     setup_id = _setup_id_from_dir(setup_dir)
     stations_df = load_stations_table_from_steps([s.path for s in steps], "prior")
+    if stations_df is None:
+        # Compact cleanup removes the staged copies of the shared station table.
+        station_table = setup_dir.parent.parent / "meteo" / "stations.csv"
+        if station_table.is_file():
+            stations_df = pd.read_csv(station_table)
 
     vv = (var_col or "").strip().lower()
     var_title = pretty_var_title(var_col, var_label, var_units)
@@ -907,12 +936,9 @@ def plot_setup_results(
                 if csv_path.is_file():
                     try:
                         df = read_timeseries_csv(csv_path, time_col, [var_col])
-                        df = resample_and_smooth(df, resample, {var_col: resample_agg} if resample else None, rolling)
-                        df = apply_window(df, effective_start, effective_end)
-                        if var_col in df.columns:
-                            s = df[var_col].dropna()
-                            if not s.empty:
-                                open_loop.append(s)
+                        s = transform_result(df[var_col]).dropna()
+                        if not s.empty:
+                            open_loop.append(s)
                     except Exception as exc:
                         if isinstance(exc, ValueError) and f"Missing column '{var_col}'" in str(exc):
                             continue
@@ -929,11 +955,7 @@ def plot_setup_results(
                     continue
                 try:
                     df = read_timeseries_csv(csv_path, time_col, [var_col])
-                    df = resample_and_smooth(df, resample, {var_col: resample_agg} if resample else None, rolling)
-                    df = apply_window(df, effective_start, effective_end)
-                    if var_col not in df.columns:
-                        continue
-                    s = df[var_col].dropna()
+                    s = transform_result(df[var_col]).dropna()
                     if s.empty:
                         continue
                     member_series.append(s)
@@ -943,34 +965,19 @@ def plot_setup_results(
                     logger.warning("Failed reading member results {} in {}: {}", fname, m.name, exc)
 
         if not member_series and not open_loop:
-            compact_open_loop = load_compact_point_series(
-                setup_dir,
-                point_filename=fname,
-                member="open_loop",
-                variable=var_col,
-            )
-            if compact_open_loop is not None:
-                if effective_start is not None:
-                    compact_open_loop = compact_open_loop.loc[compact_open_loop.index >= effective_start]
-                if effective_end is not None:
-                    compact_open_loop = compact_open_loop.loc[compact_open_loop.index <= effective_end]
-                if not compact_open_loop.empty:
-                    open_loop.append(compact_open_loop)
-            for member_name in compact_point_members(setup_dir):
-                compact_member = load_compact_point_series(
+            for member_name in ["open_loop", *compact_point_members(setup_dir)]:
+                compact_series = load_compact_point_series(
                     setup_dir,
                     point_filename=fname,
                     member=member_name,
                     variable=var_col,
                 )
-                if compact_member is None:
+                if compact_series is None:
                     continue
-                if effective_start is not None:
-                    compact_member = compact_member.loc[compact_member.index >= effective_start]
-                if effective_end is not None:
-                    compact_member = compact_member.loc[compact_member.index <= effective_end]
-                if not compact_member.empty:
-                    member_series.append(compact_member)
+                result = transform_result(compact_series).dropna()
+                if not result.empty:
+                    target = open_loop if member_name == "open_loop" else member_series
+                    target.append(result)
 
         if not member_series and not open_loop:
             logger.warning("No data for station {} across setup; skipping.", fname)
@@ -1006,16 +1013,6 @@ def plot_setup_results(
                     zorder=3,
                 )
         else:
-            def _transform_member(series: pd.Series) -> pd.Series:
-                frame = resample_and_smooth(
-                    series.to_frame(var_col),
-                    resample,
-                    {var_col: resample_agg} if resample else None,
-                    rolling,
-                )
-                frame = apply_window(frame, effective_start, effective_end)
-                return frame[var_col]
-
             try:
                 weighted_env = load_weighted_member_envelope(
                     setup_dir,
@@ -1023,7 +1020,7 @@ def plot_setup_results(
                     var_col,
                     q_low=band_low,
                     q_high=band_high,
-                    series_transform=_transform_member,
+                    series_transform=transform_result,
                 )
             except FileNotFoundError:
                 if local:
@@ -1097,6 +1094,7 @@ def plot_setup_results(
                 token,
                 var_key=vv,
                 station_label=station_label,
+                reference=reference,
                 show_station_observation=obs_series is not None and not obs_series.empty,
             ),
             loc="left",
@@ -1126,6 +1124,7 @@ def plot_setup_results(
         _build_station_result_legend(
             fig,
             show_open_loop=open_loop_drawn,
+            reference=reference,
             show_station_observation=obs_series is not None and not obs_series.empty,
             mean_color=station_model_color,
             band_color=station_band_color,

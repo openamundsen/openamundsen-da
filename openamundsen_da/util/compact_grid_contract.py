@@ -30,6 +30,7 @@ def configured_compact_grid_metrics(project_cfg: Mapping[str, object]) -> dict[s
     if not isinstance(variables, list) or not variables:
         return None
 
+    default_metrics = DEFAULT_SUMMARY_METRICS if da_cfg.get("method") == "ensemble_open_loop" else ALL_SUMMARY_METRICS
     configured: dict[str, set[str]] = {}
     for item in variables:
         if not isinstance(item, Mapping):
@@ -39,13 +40,13 @@ def configured_compact_grid_metrics(project_cfg: Mapping[str, object]) -> dict[s
             continue
         raw_metrics = item.get("metrics")
         if raw_metrics is None:
-            metrics = set(ALL_SUMMARY_METRICS)
+            metrics = set(default_metrics)
         elif isinstance(raw_metrics, (list, tuple, set)):
             metrics = {str(metric).strip() for metric in raw_metrics if str(metric).strip()}
         else:
             metric = str(raw_metrics).strip()
             metrics = {metric} if metric else set()
-        configured[source_name] = metrics or set(ALL_SUMMARY_METRICS)
+        configured[source_name] = metrics or set(default_metrics)
     return configured or None
 
 
@@ -113,6 +114,8 @@ def compact_grid_configuration_errors(
             if not source_name:
                 continue
             metrics = grid_metrics.get(source_name, set())
+            if da_cfg.get("method") == "ensemble_open_loop" and metrics.intersection(ANALYSIS_SUMMARY_METRICS):
+                errors.append(f"Open-loop ensembles have no analysis metrics for {source_name!r}")
             unknown = sorted(metrics - ALL_SUMMARY_METRICS)
             if unknown:
                 errors.append(

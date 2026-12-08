@@ -9,9 +9,11 @@ import pandas as pd
 import pytest
 
 import openamundsen_da.methods.viz.plots.project_ensemble as plot_mod
+from openamundsen_da.methods.pf.weights import initialize_prior_weights
 from openamundsen_da.methods.viz.plots.theme import COLOR_DA_OBS, LS_STATION_OBS, da_variable_style
 from openamundsen_da.methods.viz.plots.project_ensemble import plot_setup_results
 from openamundsen_da.util.forcing_output import write_project_ensemble_forcing
+from openamundsen_da.util.point_output import write_project_ensemble_points
 
 
 def test_point_file_matches_result_variable_keeps_matching_roi_aggregates() -> None:
@@ -148,6 +150,54 @@ def test_setup_forcing_plot_compact_fallback_matches_raw_series(
         np.testing.assert_array_equal(raw, compact)
 
 
+@pytest.mark.parametrize("mode", ["members", "band"])
+def test_reference_station_plot_matches_after_compact_cleanup(tmp_path: Path, monkeypatch, mode: str) -> None:
+    project = _build_project(tmp_path)
+    step = project / "steps/step_00_init"
+    prior = step / "ensembles/prior"
+    (project / f"{project.name}.yml").write_text("data_assimilation: {method: ensemble_open_loop}\n")
+    station_table = "id,name,x,y,alt\nlatschbloder,Latschbloder,0,0,2300\n"
+    _write_text(tmp_path / "meteo/stations.csv", station_table)
+    members = ["member_001", "member_002"]
+    initialize_prior_weights(step, members)
+    times = pd.date_range("2022-11-01", periods=6, freq="12h")
+    for member, offset in zip(["open_loop", *members], [0, 4, 10], strict=True):
+        _write_text(prior / member / "meteo/stations.csv", station_table)
+        _write_csv(prior / member / "results/point_latschbloder.csv", [
+            {"time": str(time), "swe": value + offset}
+            for time, value in zip(times, [2, 8, 7, 13, 16, 24], strict=True)
+        ])
+    write_project_ensemble_points(project)
+    captures = []
+
+    def capture(fig, _path, **_kwargs):
+        ax = fig.axes[0]
+        captures.append((
+            ax.get_title(loc="left"),
+            [(list(pd.to_datetime(line.get_xdata())), list(line.get_ydata())) for line in ax.lines],
+            [polygon.vertices.tolist() for band in ax.collections for polygon in band.get_paths()],
+        ))
+
+    monkeypatch.setattr(plot_mod, "save_figure_png", capture)
+    options = dict(
+        setup_dir=project, var_col="swe", mode=mode, resample="D", resample_agg="mean", rolling=2,
+        start_date=datetime(2022, 11, 2), end_date=datetime(2022, 11, 3), configure_logger=False,
+    )
+    plot_setup_results(**options)
+    for path in prior.glob("*/*/*.csv"):
+        path.unlink()
+    plot_setup_results(**options)
+
+    raw, compact = captures
+    assert compact == raw
+    title, lines, bands = compact
+    assert "Latschbloder (2300 m)" in title
+    dates = [pd.Timestamp("2022-11-02"), pd.Timestamp("2022-11-03")]
+    expected_members = [[11.5, 19.0], [17.5, 25.0]] if mode == "members" else [[14.5, 22.0]]
+    assert lines == [(dates, values) for values in [*expected_members, [7.5, 15.0]]]
+    assert bool(bands) == (mode == "band")
+
+
 def test_plot_setup_results_members_mode_draws_members_without_band(tmp_path: Path) -> None:
     import matplotlib.pyplot as plt
 
@@ -200,6 +250,24 @@ def test_plot_setup_results_band_mode_uses_configured_band(tmp_path: Path) -> No
     finally:
         plt.close = original_close
         original_close("all")
+
+
+def test_open_loop_ensemble_labels_its_control_and_has_no_update_marker(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+
+    project = _build_project(tmp_path)
+    (project / f"{project.name}.yml").write_text(
+        "start_date: '2022-11-01'\nend_date: '2022-12-01'\ndata_assimilation: {method: ensemble_open_loop}\n"
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(plt, "close", lambda *args: None)
+        plot_setup_results(setup_dir=project, var_col="swe", mode="band", configure_logger=False)
+        fig = plt.gcf()
+        assert "open-loop ensemble" in fig.axes[0].get_title(loc="left")
+        assert [text.get_text() for text in fig.legends[0].get_texts()] == [
+            "deterministic control", "open-loop ensemble (with mean)",
+        ]
+    plt.close(fig)
 
 
 def test_plot_setup_results_legend_omits_open_loop_when_not_drawn(tmp_path: Path) -> None:

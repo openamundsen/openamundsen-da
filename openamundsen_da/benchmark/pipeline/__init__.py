@@ -6,6 +6,7 @@ from .core import (
     cli,
     ensure_benchmark_prerequisites,
     load_benchmark_config,
+    project_benchmark_enabled,
     run_project_benchmark,
     selected_benchmark_variables,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "cli",
     "ensure_benchmark_prerequisites",
     "load_benchmark_config",
+    "project_benchmark_enabled",
     "run_project_benchmark",
     "selected_benchmark_variables",
 ]

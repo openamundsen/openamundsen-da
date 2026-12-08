@@ -7,6 +7,14 @@ continuity, forcing persistence and daily summaries in both spatial modes.
 The [Rofental PBS example](../examples/README.md#try-the-particle-batch-smoother)
 exercises the same method through the public project commands.
 
+To compare continuous and windowed propagation with the real model, run
+`python -m pytest -q tests/integration/test_ensemble_open_loop.py` in the
+framework environment. The short two-member Rofental runs exercise the public
+prepare/run commands with fixed corrections, a precipitation random walk and stationary AR(1) forcing.
+
+The stationary forcing tests compare PF window restarts with a continuous reference,
+check inheritance across terrain units and compare the PF and PBS forcing trajectories.
+
 ## Recommended Workflow
 
 Start a feature branch from its intended target and open a draft PR for fast
@@ -512,7 +520,9 @@ station altitudes distributed by the upstream Rofental example, including
 
 ## Observation Planner
 
-Run `pytest -q tests/unit -k planner` for the Observation Planner contracts. The Rofental replay regenerates schedules and grouped reporting details from the four shipped CSV inventories and checks the reviewed assignments, withheld observations and timeline counts.
+Run `pytest -q tests/unit -k planner` for the Observation Planner contracts. The Rofental replay regenerates schedules and grouped reporting details from the four shipped CSV inventories using the corresponding project bounds. It checks the reviewed assignments, withheld observations and timeline counts. Planner tests also cover inventory-only drafts and the final propagation step required by the particle filter.
+
+## Terrain PF diagnostics
 
 Terrain PF diagnostic tests cover paired weighted SWE and snow-depth spread, actual
 resampling ancestry, accepted-unit summaries and exact-time GeoTIFF/NetCDF state

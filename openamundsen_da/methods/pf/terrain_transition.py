@@ -10,13 +10,14 @@ import pandas as pd
 
 from openamundsen_da.core.constants import MEMBER_SOURCE_POINTER, RESTART_BLOCK, RESTART_STATE_PATTERN, STATE_DEFAULT_NAME
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.forcing_persistence import pf_forcing_mode
 from openamundsen_da.core.runner import _resolve_state_file
 from openamundsen_da.core.terrain_forcing import (
     FORCING_FILENAME, TERMINAL_FORCING_FILENAME, active_unit_ids,
     read_terminal_forcing, read_unit_forcing, write_unit_forcing,
 )
 from openamundsen_da.io.paths import (
-    default_results_dir, find_project_yaml, find_step_yaml, infer_project_dir,
+    default_results_dir, find_project_yaml, find_setup_yaml, find_step_yaml, infer_project_dir,
     member_dir_for_index, meteo_dir_for_member, open_loop_dir, prior_root, resolve_member_source_dir,
     state_pointer_path,
 )
@@ -39,9 +40,9 @@ def transition_inputs(setup: Path, prev_step: Path, next_step: Path, da: dict) -
     project = infer_project_dir(next_step)
     checkpoints = _checkpoints(prev_step, da)
     members = [name for name in checkpoints if name != "open_loop"]
-    files = [find_project_yaml(project), find_step_yaml(next_step), *checkpoints.values()]
+    files = [find_setup_yaml(setup), find_project_yaml(project), find_step_yaml(next_step), *checkpoints.values()]
     forcing_filename = FORCING_FILENAME
-    if "random_walk" in da:
+    if pf_forcing_mode(da):
         forcing_filename = TERMINAL_FORCING_FILENAME
         files.append(find_step_yaml(prev_step))
     files.extend(prior_root(prev_step) / member / forcing_filename for member in members)
@@ -87,7 +88,7 @@ def _terrain_parents(step: Path, members: list[str], units: list[int]) -> dict[s
 
 def inherit_forcing_particles(
     prev_step: Path, next_step: Path, source_meteo: Path, da: dict,
-    start: pd.Timestamp, end: pd.Timestamp,
+    start: pd.Timestamp, end: pd.Timestamp, *, model_timestep: pd.Timedelta,
 ) -> int:
     """Prepare neutral station inputs and inherit forcing and restart state together."""
     checkpoints = _checkpoints(prev_step, da)
@@ -103,7 +104,7 @@ def inherit_forcing_particles(
         units = [1]
         lineage = _domain_parents(prev_step, members, checkpoints)
 
-    if "random_walk" in da:
+    if pf_forcing_mode(da):
         previous_end = pd.Timestamp(_read_yaml_file(find_step_yaml(prev_step))["end_date"])
         priors = {
             name: read_terminal_forcing(prior_root(prev_step) / name, units, previous_end)
@@ -116,7 +117,7 @@ def inherit_forcing_particles(
     next_open = open_loop_dir(next_step)
     next_open.mkdir(parents=True, exist_ok=True)
     station_window = meteo_dir_for_member(next_open)
-    filter_and_write_meteo(source_meteo, station_window, start, end)
+    filter_and_write_meteo(source_meteo, station_window, start, end, model_timestep=model_timestep)
     open_pointer = state_pointer_path(next_open)
     write_manifest_atomic(open_pointer, {"path": os.path.relpath(checkpoints["open_loop"], open_pointer.parent)})
     for name in members:

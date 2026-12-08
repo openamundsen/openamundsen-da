@@ -10,6 +10,7 @@ import xarray as xr
 from openamundsen.model import OpenAmundsen
 
 from openamundsen_da.core import runner
+from openamundsen_da.core.forcing_persistence import StationaryForcing
 from openamundsen_da.core.random_walk import ForcingWalk, WalkConfig
 from openamundsen_da.core.terrain_forcing import (
     TERMINAL_FORCING_FILENAME,
@@ -84,16 +85,21 @@ def test_terrain_walk_updates_unit_corrections_at_each_model_time(tmp_path, monk
         assert model.state.meteo.temp[0, 0] == 273.0
 
 
-def test_member_resume_requires_matching_forcing_and_successful_final_time(tmp_path, monkeypatch):
+@pytest.mark.parametrize("forcing_mode", ["random_walk", "forcing_persistence"])
+def test_member_resume_requires_matching_forcing_and_successful_final_time(tmp_path, monkeypatch, forcing_mode):
     setup = tmp_path / "alpine"
     project = setup / "projects" / "demo"
     step = project / "steps" / "step_00_init"
     member = step / "ensembles/prior/member_001"
     member.mkdir(parents=True)
     (setup / "alpine.yml").write_text("timestep: 6h\n")
+    da = {
+        "prior_forcing": {"random_seed": 2, "sigma_t": 1, "mu_p": 0.1, "sigma_p": 0.2, "sigma_rh": 1, "sigma_sw": 0.1},
+        forcing_mode: BLOCK if forcing_mode == "random_walk" else {"precipitation": {"decorrelation_hours": 24}},
+    }
     (project / "demo.yml").write_text(json.dumps({
         "start_date": DATES[0].isoformat(),
-        "data_assimilation": {"random_walk": BLOCK, "prior_forcing": {"random_seed": 2}},
+        "data_assimilation": da,
     }))
     (step / "00.yml").write_text(f"start_date: '{DATES[0]}'\nend_date: '{DATES[-1]}'\n")
     write_unit_forcing(member, {1: tuple(INITIAL[0])})
@@ -109,12 +115,13 @@ def test_member_resume_requires_matching_forcing_and_successful_final_time(tmp_p
     class SimulatedModel:
         def __init__(self, config, walk):
             self.walk = walk
+            self.dates = pd.date_range(config.start_date, config.end_date, freq=config.timestep)
 
         def initialize(self):
             pass
 
         def run(self):
-            for self.date in DATES:
+            for self.date in self.dates:
                 self.walk.at(self.date)
 
     monkeypatch.setattr(runner, "StationWalkModel", SimulatedModel)
@@ -122,11 +129,29 @@ def test_member_resume_requires_matching_forcing_and_successful_final_time(tmp_p
     terminal = member / TERMINAL_FORCING_FILENAME
     assert runner.run_member(*args).status == "success"
     original = terminal.read_bytes()
-    np.testing.assert_array_equal(read_terminal_forcing(member, [1], DATES[-1])[1], _walk().at(DATES[-1])[0])
+    expected = (_walk() if forcing_mode == "random_walk"
+                else StationaryForcing(da, 2, member.name, DATES[0], "6h", INITIAL))
+    np.testing.assert_array_equal(read_terminal_forcing(member, [1], DATES[-1])[1], expected.at(DATES[-1])[0])
     with pytest.raises(ValueError, match="time differs"):
         read_terminal_forcing(member, [1], DATES[0])
     assert runner.run_member(*args).status == "skipped"
     state = member / "results/model_state.pickle.gz"
+
+    # Run the first model tick of the next analysis window under identity ancestry.
+    next_date = DATES[-1] + pd.Timedelta("6h")
+    next_step = project / "steps/step_01"
+    child = next_step / "ensembles/prior" / member.name
+    child.mkdir(parents=True)
+    (next_step / "01.yml").write_text(f"start_date: '{next_date}'\nend_date: '{next_date}'\n")
+    (child / "state_pointer.json").write_text(json.dumps({"path": str(state)}))
+    write_unit_forcing(child, read_terminal_forcing(member, [1], DATES[-1]))
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "_copy_state_vars_from_init_file", lambda *args: None)
+        next_cfg = SimpleNamespace(start_date=next_date, end_date=next_date, timestep="6h")
+        patch.setattr(runner, "load_merged_config", lambda *args, **kwargs: next_cfg)
+        assert runner.run_member(project, setup, next_step, child).status == "success"
+    np.testing.assert_array_equal(read_terminal_forcing(child, [1], next_date)[1], expected.at(next_date)[0])
+
     state.write_bytes(b"different snow state")
     assert runner.run_member(*args).status == "success"
     assert state.read_bytes() == b"valid snow state"

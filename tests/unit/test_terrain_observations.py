@@ -24,9 +24,9 @@ from openamundsen_da.terrain_units import terrain_unit_paths
 from openamundsen_da.util.restart_state import restore_terrain_restart
 
 
-def write_raster(path, data, transform, nodata=255):
+def write_raster(path, data, transform, nodata=255, dtype="uint8"):
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = np.asarray(data, dtype="uint8")
+    data = np.asarray(data, dtype=dtype)
     with rasterio.open(
         path, "w", driver="AAIGrid" if path.suffix == ".asc" else "GTiff",
         width=data.shape[1], height=data.shape[0], count=1, dtype=data.dtype,
@@ -65,7 +65,7 @@ def test_conservative_likelihood_on_offset_partial_pixels(tmp_path, observable):
     optical = observable == "scf"
     key = "snowcover" if optical else "wetsnow"
     classes = (
-        {"valid": [0, 25, 100], "cloud": [205], "water": [], "nodata": [255]} if optical else
+        {"valid": list(range(101)), "cloud": [205], "water": [], "nodata": [255]} if optical else
         {"valid": [110, 125], "wet": [110], "exclude": [200, 255]}
     )
     write_yaml(project / "demo_project.yml", {
@@ -84,8 +84,8 @@ def test_conservative_likelihood_on_offset_partial_pixels(tmp_path, observable):
     # A forest cell at [300,400] is excluded even where the scene reports snow.
     write_raster(tmp_path / "grids/lc_demo_100.asc", [[1, 1, 1, 8, 1]], transform)
     source_transform = from_origin(25, 100, 50, 100)
-    codes = [100, 25, 205, 255, 0, 0, 100, 255, 255] if optical else [110, 125, 200, 255, 125, 125, 110, 255, 255]
-    write_raster(tmp_path / "obs/scene.tif", [codes], source_transform)
+    codes = [100, 25.75, 205, 255, 0, 0, 100, 255, 255] if optical else [110, 125, 200, 255, 125, 125, 110, 255, 255]
+    write_raster(tmp_path / "obs/scene.tif", [codes], source_transform, dtype="float32" if optical else "uint8")
     write_raster(tmp_path / "obs/scene_uncertainty.tif", [[10, 30, 255, 255, 40, 40, 90, 255, 255]], source_transform)
     step = project / "steps/step_00_init"
     csv = step / "obs/event.csv"
@@ -106,7 +106,7 @@ def test_conservative_likelihood_on_offset_partial_pixels(tmp_path, observable):
     one = local.loc[1, "member_001"]
     assert one["valid_area_m2"] == pytest.approx(10000.)
     assert one["obs_support_coverage_ratio"] == pytest.approx(.5)
-    assert one["value_obs"] == pytest.approx(.625 if optical else .5)
+    assert one["value_obs"] == pytest.approx((1 + .2575) / 2 if optical else .5)
     assert one["value_model"] == pytest.approx(.75)
     assert one["open_loop_value"] == pytest.approx(.75)
     assert one["sigma"] == pytest.approx(.2)
@@ -185,7 +185,7 @@ def test_conservative_likelihood_on_offset_partial_pixels(tmp_path, observable):
     meteo = tmp_path / "meteo"
     write_csv(meteo / "A.csv", [{"date": when, "temp": 270.}])
     da = {"spatial_mode": "semi_distributed", "prior_forcing": {"ensemble_size": 2}}
-    inherit_forcing_particles(step, second, meteo, da, when, when)
+    inherit_forcing_particles(step, second, meteo, da, when, when, model_timestep=pd.Timedelta(hours=1))
     model_path = raster.replace("2024-04-01", "2024-04-02")
     write_raster(second / "ensembles/prior/open_loop/results" / model_path, [fields["open_loop"]], transform)
     for name in members:

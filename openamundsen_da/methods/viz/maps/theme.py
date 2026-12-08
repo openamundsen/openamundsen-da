@@ -85,6 +85,7 @@ _MODEL_KIND_TO_VARIABLE = {
 }
 _OBSERVATION_KIND_TO_NAME = {
     "fsc": "scf",
+    "optical_update": "scf",
     "wet_snow": "wet_snow",
 }
 _STATIC_FIELD_KIND_TO_FIELD = {
@@ -104,6 +105,7 @@ _CONTINUOUS_COLORBAR_PANEL_KINDS = {
     "liquid_water_content",
     "uncertainty",
     "fsc",
+    "optical_update",
     "wet_snow_elevation_fraction",
 }
 _AUTO_TITLE_SOURCE = {
@@ -111,11 +113,12 @@ _AUTO_TITLE_SOURCE = {
     "ensemble_mean": "Ensemble mean",
     "analysis_mean": "Posterior mean",
     "posterior": "Posterior",
-    "prior_probability": "Prior probability",
-    "posterior_probability": "Posterior probability",
+    "prior_probability": "Prior snow cover probability",
+    "posterior_probability": "Posterior snow cover probability",
     "increment": "Increment",
     "analysis_increment": "Posterior - prior",
     "open_loop_binary": "Open loop snow cover",
+    "observed_binary": "Observed binary snow cover",
 }
 _AUTO_TITLE_KIND = {
     "overview": "Overview map",

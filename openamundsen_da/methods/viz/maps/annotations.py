@@ -69,6 +69,8 @@ _STYLE_SCALE = 1.0
 def panel_semantic_title(panel: MapPanelSpec) -> str | None:
     if panel.title is not None:
         return panel.title
+    if panel.kind == "optical_update":
+        return _AUTO_TITLE_SOURCE[panel.source]
     if panel.kind in {"snow_depth", "swe", "liquid_water_content"}:
         source = _AUTO_TITLE_SOURCE.get(str(panel.source or "").strip())
         target = _AUTO_TITLE_KIND.get(panel.kind)

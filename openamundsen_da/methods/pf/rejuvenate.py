@@ -3,7 +3,7 @@
 Create a rejuvenated prior ensemble for the next step from a posterior ensemble
 without duplicating large state files.
 
-Random walks inherit terminal forcing corrections with the snow checkpoint.
+Evolving forcings inherit terminal corrections with the snow checkpoint.
 Semi-distributed projects select parents per terrain unit.
 
 Domain-wide behavior with prior redrawing
@@ -48,13 +48,13 @@ from openamundsen_da.core.constants import (
     DA_MU_P,
     DA_SIGMA_RH,
     DA_SIGMA_SW,
-    DEFAULT_TIME_COL,
     MEMBER_PREFIX,
     STATE_POINTER_JSON,
     STATE_DEFAULT_NAME,
     MEMBER_SOURCE_POINTER,
 )
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.forcing_persistence import pf_forcing_mode
 from openamundsen_da.core.terrain_forcing import FORCING_FILENAME
 from openamundsen_da.methods.pf.terrain_transition import inherit_forcing_particles, transition_inputs
 from openamundsen_da.io.paths import (
@@ -63,6 +63,7 @@ from openamundsen_da.io.paths import (
     state_pointer_path,
     default_results_dir,
     find_step_yaml,
+    find_setup_yaml,
     find_project_yaml,
     infer_project_dir,
     open_loop_dir,
@@ -78,7 +79,7 @@ from openamundsen_da.manifests import (
 )
 from openamundsen_da.util.keyed_rng import RNG_SCHEME, keyed_rng, keyed_seed
 from openamundsen_da.util.parallel import pick_max_workers, run_tasks_with_pool
-from openamundsen_da.util.meteo import filter_and_write_meteo
+from openamundsen_da.util.meteo import filter_and_write_meteo, station_model_timestep
 from openamundsen_da.methods.pf.weights import prior_weight_paths
 from openamundsen_da.util.retention import completed_retention_paths
 from openamundsen_da.util.storage_admission import (
@@ -156,24 +157,6 @@ def _reject_removed_humidity_method_option(block: dict, path: str) -> None:
     )
 
 
-def _strip_timezone(ts: pd.Timestamp) -> pd.Timestamp:
-    """Convert tz-aware timestamps to UTC and drop tz info for safe comparisons."""
-    if getattr(ts, "tzinfo", None) is not None:
-        ts = ts.tz_convert("UTC")
-    try:
-        return ts.tz_localize(None)
-    except Exception:
-        return ts
-
-
-def _normalize_datetime_index(idx: pd.Index) -> pd.DatetimeIndex:
-    """Return a tz-naive DatetimeIndex (converted from UTC if originally tz-aware)."""
-    dt_idx = pd.to_datetime(idx, errors="coerce")
-    if getattr(dt_idx, "tz", None) is not None:
-        dt_idx = dt_idx.tz_convert("UTC").tz_localize(None)
-    return dt_idx
-
-
 def _read_next_step_dates(next_step_dir: Path) -> tuple[pd.Timestamp, pd.Timestamp]:
     step_yaml = find_step_yaml(next_step_dir)
     step_cfg = _read_yaml_file(step_yaml) or {}
@@ -188,21 +171,6 @@ def _read_next_step_dates(next_step_dir: Path) -> tuple[pd.Timestamp, pd.Timesta
     if pd.isna(start) or pd.isna(end) or end < start:
         raise ValueError(f"Invalid step window in {step_yaml}: {start} .. {end}")
     return start, end
-
-
-def _inclusive_filter(df: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
-    start = _strip_timezone(start)
-    end = _strip_timezone(end)
-    dt_idx = _normalize_datetime_index(df.index)
-    mask = (dt_idx >= start) & (dt_idx <= end)
-    out = df.loc[mask].copy()
-    out.index = dt_idx[mask]
-    return out
-
-
-def _write_csv(df: pd.DataFrame, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(dst, index=False)
 
 
 def _source_member_dir(posterior_member: Path) -> Path:
@@ -234,6 +202,7 @@ def _rejuvenate_member_task(
     fSW: float,
     setup_dir: Path,
     source_meteo_dir: Optional[Path],
+    model_timestep: pd.Timedelta,
 ) -> dict:
     """Worker: rebase one member's meteo and copy state pointer."""
     member_name = f"{MEMBER_PREFIX}{member_idx:03d}"
@@ -250,6 +219,7 @@ def _rejuvenate_member_task(
     filter_and_write_meteo(
         src_dir=src_meteo,
         dst_dir=tgt_meteo,
+        model_timestep=model_timestep,
         start=start,
         end=end,
         delta_t=dT,
@@ -297,8 +267,9 @@ def _rejuvenate_member_task(
 
 
 def _inheritance_method(da: dict) -> str | None:
-    if "random_walk" in da:
-        return "random_walk"
+    mode = pf_forcing_mode(da)
+    if mode:
+        return mode
     if da.get("spatial_mode") == "semi_distributed":
         return "terrain_inheritance"
     return None
@@ -326,6 +297,7 @@ def rejuvenate(
         ),
         source="rejuvenation_before",
     )
+    model_timestep = station_model_timestep(Path(setup_dir), Path(next_step_dir))
     inheritance = _inheritance_method(da)
     if inheritance:
         if (source_ensemble, target_ensemble) != ("posterior", "prior"):
@@ -334,18 +306,21 @@ def rejuvenate(
         meteo_files = recursive_files(meteo)
         if not meteo_files or not (meteo / "stations.csv").is_file():
             raise ValueError(f"Missing station forcing inputs: {meteo}")
-        count = inherit_forcing_particles(prev_step_dir, next_step_dir, meteo, da, start, end)
+        count = inherit_forcing_particles(
+            prev_step_dir, next_step_dir, meteo, da, start, end, model_timestep=model_timestep,
+        )
         inputs = transition_inputs(setup_dir, prev_step_dir, next_step_dir, da)
         outputs = _rejuvenation_output_inventory(
             setup_dir=setup_dir, next_step_dir=next_step_dir, target_ensemble=target_ensemble,
         )
-        source = "random_walk" if inheritance == "random_walk" else "terrain_propagation"
+        source = "terrain_propagation" if inheritance == "terrain_inheritance" else inheritance
         accounting = accounting_summary_delta(before=before_accounting, after=accounting_summary_from_inventory(
             completed_step=next_step_dir.name, inventory=outputs, source=f"{source}_after",
         ), source=source).as_dict()
         write_manifest_atomic(next_step_dir / "assim" / "rejuvenate_manifest.json", {
             "propagation_method": inheritance, "rejuvenation_schema_version": 1,
             "status": "complete", "source_step": prev_step_dir.name, "target_step": next_step_dir.name,
+            "station_input_timestep": str(model_timestep),
             "window_start": start.isoformat(), "window_end": end.isoformat(),
             "meteo_source": None if source_meteo_dir is None else str(meteo.resolve()),
             "meteo_sha256": inventory_digest(file_inventory(root=meteo, files=meteo_files)),
@@ -394,7 +369,7 @@ def rejuvenate(
             else 1.0
         )
         tasks.append(
-            (i, post_member, src_member, tgt_root, start, end, dT, fP, dTd, fSW, Path(setup_dir), source_meteo_dir)
+            (i, post_member, src_member, tgt_root, start, end, dT, fP, dTd, fSW, Path(setup_dir), source_meteo_dir, model_timestep)
         )
 
     if not tasks:
@@ -424,7 +399,9 @@ def rejuvenate(
 
     # Also prepare open_loop for the next step and copy state pointer
     try:
-        _copy_open_loop_to_next(Path(setup_dir), Path(prev_step_dir), Path(next_step_dir), start=start, end=end)
+        _copy_open_loop_to_next(
+            Path(setup_dir), Path(prev_step_dir), Path(next_step_dir), start=start, end=end, model_timestep=model_timestep,
+        )
     except Exception as e:
         logger.warning("Could not prepare open_loop for next step: {}", e)
 
@@ -467,6 +444,7 @@ def rejuvenate(
         "rng_scheme": RNG_SCHEME,
         "event_key": event_key,
         "event_seed": keyed_seed(params.seed, "rejuvenation", event_key),
+        "station_input_timestep": str(model_timestep),
         "window_start": start.isoformat(),
         "window_end": end.isoformat(),
         "copied_state_pointers": int(copied_pointers),
@@ -494,7 +472,7 @@ def _rejuvenation_input_inventory(
     source_ensemble: str,
 ) -> list[dict[str, object]]:
     project_dir = infer_project_dir(next_step_dir)
-    files: list[Path] = []
+    files: list[Path] = [find_setup_yaml(setup_dir)]
     files.extend(recursive_files(setup_dir / "meteo"))
     files.extend(project_dir.glob("*.yml"))
     files.extend(project_dir.glob("*.yaml"))
@@ -617,6 +595,13 @@ def validate_rejuvenation_manifest(
     manifest = load_manifest(manifest_path)
     if manifest is None:
         raise FileNotFoundError(f"Missing rejuvenation manifest: {manifest_path}")
+    if "station_input_timestep" not in manifest:
+        raise RuntimeError(
+            f"Staged forcing predates model-clock aggregation support: {manifest_path}. "
+            "Prepare and run a fresh project from the source configuration."
+        )
+    model_timestep = station_model_timestep(Path(setup_dir), Path(next_step_dir))
+
     project_dir = infer_project_dir(next_step_dir)
     da = (_read_yaml_file(find_project_yaml(project_dir)) or {}).get(DA_BLOCK, {})
     inheritance = _inheritance_method(da)
@@ -626,6 +611,7 @@ def validate_rejuvenation_manifest(
         expected = {
             "propagation_method": inheritance, "rejuvenation_schema_version": 1,
             "status": "complete", "source_step": prev_step_dir.name, "target_step": next_step_dir.name,
+            "station_input_timestep": str(model_timestep),
             "window_start": start.isoformat(), "window_end": end.isoformat(),
             "meteo_sha256": inventory_digest(file_inventory(root=meteo, files=recursive_files(meteo))),
         }
@@ -649,6 +635,7 @@ def validate_rejuvenation_manifest(
             "rng_scheme": RNG_SCHEME,
             "event_key": Path(next_step_dir).name,
             "event_seed": keyed_seed(params.seed, "rejuvenation", Path(next_step_dir).name),
+            "station_input_timestep": str(model_timestep),
             "window_start": start.isoformat(),
             "window_end": end.isoformat(),
         }
@@ -698,38 +685,20 @@ def _copy_open_loop_to_next(
     *,
     start: "pd.Timestamp",
     end: "pd.Timestamp",
+    model_timestep: pd.Timedelta,
 ) -> None:
     """Prepare next-step open_loop meteo and write a state pointer.
 
-    - Filters previous step open_loop meteo to [start..end] and writes into
-      next step prior open_loop/meteo.
+    - Stages the unperturbed setup station forcing for the new model window.
     - Writes next step prior open_loop/STATE_POINTER_JSON pointing to the
       previous step open_loop state file.
     """
     prev_ol = open_loop_dir(prev_step_dir)
     next_ol = open_loop_dir(next_step_dir)
-    start = _strip_timezone(start)
-    end = _strip_timezone(end)
-
-    # Base meteo comes from project-level meteo directory
-    met_prev = Path(setup_dir) / "meteo"
-    met_next = meteo_dir_for_member(next_ol)
-    met_next.mkdir(parents=True, exist_ok=True)
-
-    stations_csv = met_prev / "stations.csv"
-    if stations_csv.exists():
-        (met_next / "stations.csv").write_bytes(stations_csv.read_bytes())
-
-    for src in sorted(met_prev.glob("*.csv")):
-        if src.name.lower() == "stations.csv":
-            continue
-        df = pd.read_csv(src, parse_dates=True, index_col=0)
-        time_col = df.index.name or DEFAULT_TIME_COL
-        df = _inclusive_filter(df, start, end)
-        df.index = _normalize_datetime_index(df.index)
-        idx_col_name = df.index.name or "index"
-        df_out = df.reset_index().rename(columns={idx_col_name: time_col})
-        _write_csv(df_out, met_next / src.name)
+    filter_and_write_meteo(
+        Path(setup_dir) / "meteo", meteo_dir_for_member(next_ol), start, end,
+        model_timestep=model_timestep,
+    )
 
     # Copy a pointer to the previous step's open_loop state file
     res_prev = default_results_dir(prev_ol)

@@ -19,6 +19,7 @@ from rasterio.warp import Resampling, reproject
 
 from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.io.paths import find_project_yaml
+from openamundsen_da.observer.class_config import optical_fsc_class_mask
 from openamundsen_da.util.config_validators import require_mapping
 from openamundsen_da.util.landcover_mask import resolve_landcover_mask
 from openamundsen_da.util.loguru_utils import configure_cli_logger
@@ -330,10 +331,7 @@ def _apply_penalty_rules(
         mask_active = np.zeros(unc_active.shape, dtype=bool)
 
         if rule.source == "fsc":
-            vals = fsc[active]
-            finite_vals = np.isfinite(vals)
-            if np.any(finite_vals):
-                mask_active[finite_vals] = np.isin(vals[finite_vals].astype(np.int32), rule.classes)
+            mask_active = optical_fsc_class_mask(fsc[active], rule.classes)
         elif rule.source == "landcover":
             if landcover_resampled is None:
                 fractions[rule.name] = np.nan
@@ -371,23 +369,17 @@ def _build_uncertainty(
     cfg: ScfUncertaintyConfig,
 ) -> tuple[np.ndarray, dict[str, float]]:
     out = np.full(fsc.shape, cfg.nodata_value, dtype=np.float32)
-    finite = np.isfinite(fsc)
-    fsc_int = np.zeros(fsc.shape, dtype=np.int32)
-    if np.any(finite):
-        fsc_int[finite] = fsc[finite].astype(np.int32)
-
-    nodata_mask = finite & np.isin(fsc_int, cfg.class_mapping.nodata_classes)
-    base_mask = finite & np.isin(fsc_int, cfg.class_mapping.base_classes) & ~nodata_mask
-    max_mask = finite & np.isin(fsc_int, cfg.class_mapping.max_uncertainty_classes) & ~nodata_mask
+    nodata_mask = np.isin(fsc, cfg.class_mapping.nodata_classes)
+    base_mask = optical_fsc_class_mask(fsc, cfg.class_mapping.base_classes) & ~nodata_mask
+    max_mask = np.isin(fsc, cfg.class_mapping.max_uncertainty_classes) & ~nodata_mask
     active = base_mask | max_mask
     fractions: dict[str, float] = {r.name: np.nan for r in cfg.penalties}
 
     if np.any(active):
         unc_active = np.zeros(int(np.count_nonzero(active)), dtype=np.float32)
         active_vals = fsc[active]
-        active_int = fsc_int[active]
-        base_active = np.isin(active_int, cfg.class_mapping.base_classes)
-        max_active = np.isin(active_int, cfg.class_mapping.max_uncertainty_classes)
+        base_active = base_mask[active]
+        max_active = max_mask[active]
         if np.any(base_active):
             unc_active[base_active] = _triangular_uncertainty(active_vals[base_active], cfg.u_min, cfg.u_max).astype(np.float32)
         if np.any(max_active):
@@ -479,7 +471,7 @@ def generate_uncertainty_layers(*, setup_dir: Path, project_label: str, overwrit
             continue
 
         with rasterio.open(src_path) as src:
-            fsc = src.read(1)
+            fsc = src.read(1, masked=True, out_dtype="float64").filled(np.nan)
             shadow_by_rule: dict[str, np.ndarray] = {}
             shadow_sources: list[str] = []
 

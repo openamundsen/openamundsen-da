@@ -11,6 +11,7 @@ from openamundsen import modules
 from openamundsen.model import OpenAmundsen
 
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.forcing_persistence import uses_evolving_forcing
 from openamundsen_da.io.paths import find_project_yaml, list_steps_sorted, member_dir_for_index
 from openamundsen_da.manifests import load_manifest, write_manifest_atomic
 from openamundsen_da.util.humidity import perturb_relative_humidity_via_dew_point
@@ -35,7 +36,7 @@ def active_unit_ids(grid: np.ndarray) -> list[int]:
 def walk_forcing_files(project_dir: Path) -> list[Path]:
     """List the durable initial and terminal corrections of each evolving trajectory."""
     da = _read_yaml_file(find_project_yaml(project_dir)).get("data_assimilation", {})
-    if "random_walk" not in da and da.get("method") != "particle_batch_smoother":
+    if not uses_evolving_forcing(da):
         return []
     size = int(da["prior_forcing"]["ensemble_size"])
     return [

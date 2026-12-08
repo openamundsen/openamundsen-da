@@ -16,8 +16,10 @@ This repository documents the software interface and operational workflow.
 
 - [Installation](https://doc-da.openamundsen.org/installation.html)
 - [Observation Planner](docs/guides/observation-planner.md)
+- [Open-loop ensemble reference](docs/guides/configuration.md#open-loop-ensemble)
 - [Particle batch smoothing](docs/guides/configuration.md#particle-batch-smoothing)
 - [Terrain-unit particle filtering](docs/guides/configuration.md#terrain-units)
+- [Stationary forcing perturbations](docs/guides/configuration.md#stationary-forcing-perturbations)
 - [Forcing random walks](docs/guides/configuration.md#forcing-random-walks)
 - [Input data](https://doc-da.openamundsen.org/guides/observations.html)
 - [Configuration](https://doc-da.openamundsen.org/guides/configuration.html)

@@ -4,6 +4,7 @@ from datetime import date
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import rasterio
 from rasterio.transform import from_origin
 from ruamel.yaml import YAML
@@ -37,6 +38,59 @@ def _write_ascii_grid(path: Path, values: np.ndarray) -> None:
 
 
 class ValidateAssimilationRequirementsTests(unittest.TestCase):
+    def test_optical_preflight_checks_the_prepared_scene_and_model_operator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            setup = Path(tmp)
+            project = setup / "projects" / "winter"
+            steps = [project / "steps" / name for name in ("step_00_init", "step_01")]
+            event = AssimilationEvent(date=date(2023, 5, 1), variable="scf", product="OPTICAL")
+            _write_yaml(setup / "demo.yml", {"output_data": {"grids": {"variables": [
+                {"var": "snow.depth", "name": "snowdepth_instantaneous"},
+            ]}}})
+            day = "2023-05-01"
+            summary = setup / "obs" / "scf_summary.csv"
+            summary.parent.mkdir()
+            summary.write_text(f"date,scf\n{day},0.5\n")
+            da = {"h_of_x": {"method": "depth_threshold", "variable": "hs", "params": {"h0": 0.03}}}
+            config = {"data_assimilation": da, "obs": {"snowcover": {"summary_csv": "obs/scf_summary.csv"}}}
+            project_yaml = project / "winter.yml"
+            _write_yaml(project_yaml, config)
+            observation = steps[0] / "obs" / "obs_scf_OPTICAL_20230501.csv"
+            observation.parent.mkdir(parents=True)
+            row = {
+                "source": "scene.tif", "observation_time": f"{day}T23:55:00Z",
+                "matched_model_time": "2023-05-02T00:00:00",
+                "time_source": "cf_time_coordinate", "time_quality": "verified",
+            }
+
+            def validate():
+                validate_assimilation_requirements(setup, project, steps, [event])
+
+            # Legacy date-only assimilation remains valid without optical verification.
+            pd.DataFrame([{**row, "observation_time": None, "time_source": "date_only"}]).to_csv(observation, index=False)
+            validate()
+            da["benchmark"] = {"optical_reference": {"primary_fsc_percent": 10, "min_valid_area_percent": 75}}
+            _write_yaml(project_yaml, config)
+            with self.assertRaisesRegex(ValueError, "date-only"):
+                validate()
+            for overrides, message in (
+                ({"source": None}, "acquisition"), ({"time_quality": "fallback_midnight"}, "date-only"),
+                ({"observation_time": f"{day}T12:00:00"}, "timezone"),
+                ({"observation_time": "2023-05-02T10:00:00Z"}, "scheduled event"),
+                ({"matched_model_time": day}, "full timestamp"),
+                ({"matched_model_time": f"{day}T12:00:00Z"}, "naive model clock"),
+            ):
+                with self.subTest(overrides=overrides):
+                    pd.DataFrame([{**row, **overrides}]).to_csv(observation, index=False)
+                    with self.assertRaisesRegex(ValueError, message):
+                        validate()
+            pd.DataFrame([row]).to_csv(observation, index=False)
+            validate()  # The matched model date may fall on an adjacent local day.
+            da["h_of_x"]["method"] = "logistic"
+            _write_yaml(project_yaml, config)
+            with self.assertRaisesRegex(ValueError, "HS depth_threshold"):
+                validate()
+
     def test_missing_scf_output_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -500,6 +554,32 @@ class ValidateAssimilationRequirementsTests(unittest.TestCase):
             events = [AssimilationEvent(date=date(2022, 10, 3), variable="station_hs", product="STATION")]
             validate_assimilation_requirements(setup_dir, project_dir, [step0, step1], events)
             self.assertTrue((setup_dir / "grids" / "roi_test_1.asc").is_file())
+
+
+def test_open_loop_station_benchmark_only_requires_evaluation_stations(tmp_path):
+    setup = tmp_path / "alpine"
+    project = setup / "projects" / "reference"
+    _write_yaml(setup / "alpine.yml", {
+        "timestep": "3h", "timezone": 1,
+        "output_data": {"timeseries": {"add_default_points": False, "points": [{"name": "withheld"}]}},
+    })
+    _write_yaml(project / "reference.yml", {
+        "obs": {"stations": {"dir": "obs/stations"}},
+        "data_assimilation": {
+            "method": "ensemble_open_loop",
+            "benchmark": {"independent_variables": ["station_hs"]},
+            "station": {"default_station_uncertainty_pct": 25, "min_station_uncertainty_pct": 10},
+        },
+    })
+    observations = setup / "obs/stations"
+    observations.mkdir(parents=True)
+    (observations / "withheld.csv").write_text("time,snow_depth\n2022-10-01,0.2\n")
+    (observations / "stations_da_metadata.csv").write_text(
+        "station_id,station_uncertainty_pct,hs_sigma_abs_min,use_for_da,use_for_benchmark\n"
+        "withheld,25,0.1,false,true\n"
+        "da_only,25,0.1,true,false\n"
+    )
+    validate_assimilation_requirements(setup, project, [], [])
 
 
 def test_station_transfer_preflight_checks_exact_grid_and_accepted_protected_stations(tmp_path):

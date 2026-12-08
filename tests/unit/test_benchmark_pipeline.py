@@ -319,7 +319,11 @@ def test_all_rejected_terrain_events_publish_zero_cases_and_remove_stale_plot(tm
     analyze_terrain_event(**analysis, event_key="2023-01-02:scf", evidence=evidence)
     stale = pipeline_mod.project_plot_assim_scores_dir(project) / "performance_scores.png"
     _touch(stale)
+    stale_optical = project / "results/benchmark/optical_update_brier.csv"
+    _touch(stale_optical)
     outputs = pipeline_mod.run_project_benchmark(**kwargs)
+    assert not stale_optical.exists()
+    assert "optical_update_brier" not in outputs
     manifest = json.loads(outputs["manifest"].read_text())
     assert manifest["status"] == "no_accepted_observations"
     assert manifest["case_rows"] == manifest["event_rows"] == manifest["project_rows"] == 0

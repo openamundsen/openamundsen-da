@@ -31,9 +31,10 @@ from openamundsen_da.terrain_units import read_terrain_unit_grid
 from openamundsen_da.configuration import load_project_configuration
 from openamundsen_da.core.constants import LOGURU_FORMAT
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.forcing_persistence import pf_forcing_mode
 from openamundsen_da.core.launch import launch_members
 from openamundsen_da.core.prior_forcing import build_prior_ensemble
-from openamundsen_da.benchmark.pipeline import run_project_benchmark
+from openamundsen_da.benchmark.pipeline import project_benchmark_enabled, run_project_benchmark
 from openamundsen_da.io.paths import (
     read_step_config,
     find_setup_yaml,
@@ -125,6 +126,7 @@ from openamundsen_da.pipeline.cleanup import (
     record_runtime_cleanup_authority,
 )
 from openamundsen_da.util.validation import validate_assimilation_requirements
+from openamundsen_da.util.verification_times import verification_windows
 from openamundsen_da.util.run_mode import ensure_run_mode
 from openamundsen_da.util.station_da import is_station_variable
 from openamundsen_da.util.runtime_generation import (
@@ -651,6 +653,7 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
     if not steps:
         raise FileNotFoundError(f"No steps found under {cfg.project_dir}")
     logger.info("Discovered {} step(s) for project {}", len(steps), cfg.project_dir.name)
+    verification = verification_windows(project_config, steps)
     workers = pick_max_workers(cfg.max_workers)
 
     # Ensure first step has its prior ensemble (project/meteo is required)
@@ -742,16 +745,22 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
         raise RuntimeError(f"No prior members available for PF initialization in {steps[0]}")
     da = project_config.project["data_assimilation"]
     spatial = da.get("spatial_mode") == "semi_distributed"
-    accounting_filename = None
     if spatial:
         accounting_filename = "terrain_storage_accounting.json"
-    elif "random_walk" in da:
-        accounting_filename = "walk_storage_accounting.json"
+    else:
+        accounting_filename = {
+            "random_walk": "walk_storage_accounting.json",
+            "forcing_persistence": "forcing_persistence_storage_accounting.json",
+        }.get(pf_forcing_mode(da))
     unit_grid = read_terrain_unit_grid(cfg.project_dir) if spatial else None
-    if not spatial:
+    if not spatial or da.get("method") == "ensemble_open_loop":
         initial_weight_csv, initial_weight_manifest = prior_weight_paths(steps[0])
         if initial_weight_csv.is_file() and initial_weight_manifest.is_file():
-            load_prior_weights(steps[0], [member.name for member in initial_members])
+            ledger = load_prior_weights(steps[0], [member.name for member in initial_members])
+            if da.get("method") == "ensemble_open_loop" and not np.allclose(
+                ledger["weight"], 1 / len(initial_members), rtol=0, atol=1e-14,
+            ):
+                raise ValueError(f"Open-loop ensemble requires equal member weights in {steps[0]}")
         elif initial_weight_csv.exists() or initial_weight_manifest.exists():
             raise RuntimeError(f"Incomplete PF prior-weight ledger in {steps[0] / 'assim'}")
         else:
@@ -874,6 +883,15 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
         )
         if launch_summary.get("summary", {}).get("failed", 0) > 0:
             raise RuntimeError(f"Member propagation failed in {step_name}; restart states were retained")
+        # Capture the propagated distribution before event weighting or raw-file cleanup.
+        if step_dir in verification:
+            from openamundsen_da.benchmark.verification_probability import write_verification_probability
+
+            for model_time, observation_times in verification[step_dir].items():
+                write_verification_probability(
+                    setup_dir=cfg.setup_dir, project_dir=cfg.project_dir, step_dir=step_dir,
+                    model_time=model_time, observation_times=observation_times,
+                )
         forcing_accounting = pending_storage_accounting.pop(step_name, None)
         if forcing_accounting is None:
             raise RuntimeError(
@@ -1412,7 +1430,7 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
                 fields=required_fields,
             )
 
-    try:
+    if project_benchmark_enabled(da):
         benchmark_outputs = run_project_benchmark(
             project_dir=cfg.project_dir,
             setup_dir=cfg.setup_dir,
@@ -1420,13 +1438,7 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
             overwrite=cfg.overwrite,
             reuse_existing_prerequisites=True,
         )
-        logger.info(
-            "Benchmark stage complete -> {}",
-            benchmark_outputs.get("manifest", cfg.project_dir / "results" / "benchmark" / "manifest.json"),
-        )
-    except Exception:
-        logger.exception("Project benchmarking failed")
-        raise
+        logger.info("Benchmark stage complete -> {}", benchmark_outputs.get("manifest"))
 
     render_result = render_required_project_outputs(
         cfg.project_dir,

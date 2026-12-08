@@ -4,9 +4,9 @@
 - date: '2022-10-18'
   variable: scf
   observation_time: '2022-10-18T10:20:31.024000Z'
-- date: '2022-10-30'
+- date: '2022-10-28'
   variable: scf
-  observation_time: '2022-10-30T10:10:39.024000Z'
+  observation_time: '2022-10-28T10:21:31.024000Z'
 - date: '2022-11-03'
   variable: station_hs
 - date: '2022-11-15'
@@ -40,9 +40,9 @@
   observation_time: '2023-02-20T10:19:49.024000Z'
 - date: '2023-02-21'
   variable: station_hs
-- date: '2023-03-17'
+- date: '2023-03-19'
   variable: scf
-  observation_time: '2023-03-17T10:17:41.024000Z'
+  observation_time: '2023-03-19T10:06:49.024000Z'
 - date: '2023-03-28'
   variable: wet_snow_line
   observation_time: '2023-03-28T05:26:24Z'
@@ -64,6 +64,3 @@
 - date: '2023-06-12'
   variable: scf
   observation_time: '2023-06-12T10:06:01.024000Z'
-- date: '2023-06-25'
-  variable: scf
-  observation_time: '2023-06-25T10:16:01.025000Z'

@@ -218,17 +218,17 @@ observations:
       available: 1
       eligible: 0
       withheld: 0
-    - date: '2020-11-07'
-      observation_time: '2020-11-07T10:22:31.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2020_11_07.tif
+    - date: '2020-10-25'
+      observation_time: '2020-10-25T10:11:21.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2020_10_25.tif
       target_date: '2020-11-01'
       status: selected
-      preferred_date: '2020-11-07'
-      offset_days: 6
-      quality_for_ranking: '3279'
+      preferred_date: '2020-10-25'
+      offset_days: -7
+      quality_for_ranking: '5246'
       available: 4
       eligible: 4
-      withheld: 0
+      withheld: 1
     - date: '2020-11-29'
       observation_time: '2020-11-29T10:13:59.024000Z'
       source_id: s2_fsc_snowflake_rofental_2020_11_29.tif
@@ -236,7 +236,7 @@ observations:
       status: selected
       preferred_date: '2020-11-29'
       offset_days: -2
-      quality_for_ranking: '2566'
+      quality_for_ranking: '6653'
       available: 2
       eligible: 2
       withheld: 0
@@ -247,7 +247,7 @@ observations:
       status: selected
       preferred_date: '2021-01-08'
       offset_days: 7
-      quality_for_ranking: '2756'
+      quality_for_ranking: '4672'
       available: 1
       eligible: 1
       withheld: 0
@@ -258,7 +258,7 @@ observations:
       status: selected
       preferred_date: '2021-02-05'
       offset_days: 4
-      quality_for_ranking: '5097'
+      quality_for_ranking: '6653'
       available: 1
       eligible: 1
       withheld: 0
@@ -269,7 +269,7 @@ observations:
       status: selected
       preferred_date: '2021-02-22'
       offset_days: -7
-      quality_for_ranking: '5202'
+      quality_for_ranking: '6653'
       available: 4
       eligible: 3
       withheld: 0
@@ -280,10 +280,10 @@ observations:
       status: selected
       preferred_date: '2021-03-29'
       offset_days: -3
-      quality_for_ranking: '4842'
+      quality_for_ranking: '6494'
       available: 5
       eligible: 4
-      withheld: 0
+      withheld: 1
     - date: '2021-05-03'
       observation_time: '2021-05-03T10:10:21.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_05_03.tif
@@ -291,18 +291,18 @@ observations:
       status: selected
       preferred_date: '2021-05-03'
       offset_days: 2
-      quality_for_ranking: '3579'
+      quality_for_ranking: '5226'
       available: 3
       eligible: 3
       withheld: 0
-    - date: '2021-05-31'
-      observation_time: '2021-05-31T10:15:59.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_05_31.tif
+    - date: '2021-05-28'
+      observation_time: '2021-05-28T10:05:59.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_05_28.tif
       target_date: '2021-06-01'
       status: selected
-      preferred_date: '2021-05-31'
-      offset_days: -1
-      quality_for_ranking: '4364'
+      preferred_date: '2021-05-28'
+      offset_days: -4
+      quality_for_ranking: '6201'
       available: 4
       eligible: 3
       withheld: 1
@@ -310,47 +310,39 @@ observations:
     - date: '2020-10-08'
       observation_time: '2020-10-08T10:20:31.024000Z'
       source_id: s2_fsc_snowflake_rofental_2020_10_08.tif
-      reason: support_coverage_ratio=0.0201413 fails min_support_coverage_ratio=0.1
-    - date: '2020-12-19'
-      observation_time: '2020-12-19T10:13:29.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2020_12_19.tif
+      reason: support_coverage_ratio=0.0621626 fails min_support_coverage_ratio=0.1
+    - date: '2020-11-07'
+      observation_time: '2020-11-07T10:22:31.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2020_11_07.tif
       reason: withheld
-    - date: '2021-01-13'
-      observation_time: '2021-01-13T10:14:01.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_01_13.tif
-      reason: support_coverage_ratio=0.0632797 fails min_support_coverage_ratio=0.1
-    - date: '2021-01-18'
-      observation_time: '2021-01-18T10:12:49.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_01_18.tif
-      reason: support_coverage_ratio=0.0187885 fails min_support_coverage_ratio=0.1
     - date: '2021-02-27'
       observation_time: '2021-02-27T10:10:29.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_02_27.tif
-      reason: support_coverage_ratio=0.00646325 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.022783 fails min_support_coverage_ratio=0.1
+    - date: '2021-04-01'
+      observation_time: '2021-04-01T10:15:59.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_04_01.tif
+      reason: withheld
     - date: '2021-04-06'
       observation_time: '2021-04-06T10:20:21.025000Z'
       source_id: s2_fsc_snowflake_rofental_2021_04_06.tif
-      reason: support_coverage_ratio=0.0264542 fails min_support_coverage_ratio=0.1
-    - date: '2021-04-16'
-      observation_time: '2021-04-16T10:20:21.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_04_16.tif
-      reason: withheld
-    - date: '2021-05-28'
-      observation_time: '2021-05-28T10:05:59.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_05_28.tif
+      reason: support_coverage_ratio=0.0507954 fails min_support_coverage_ratio=0.1
+    - date: '2021-05-31'
+      observation_time: '2021-05-31T10:15:59.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_05_31.tif
       reason: withheld
     - date: '2021-06-05'
       observation_time: '2021-06-05T10:20:21.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_06_05.tif
-      reason: support_coverage_ratio=0.0252518 fails min_support_coverage_ratio=0.1
-    - date: '2021-06-12'
-      observation_time: '2021-06-12T10:10:31.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_06_12.tif
+      reason: support_coverage_ratio=0.0441433 fails min_support_coverage_ratio=0.1
+    - date: '2021-06-15'
+      observation_time: '2021-06-15T10:20:21.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_06_15.tif
       reason: withheld
     - date: '2021-06-25'
       observation_time: '2021-06-25T10:20:21.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_06_25.tif
-      reason: support_coverage_ratio=0.00571171 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0135681 fails min_support_coverage_ratio=0.1
   station_hs:
     settings:
       reschedule: true

@@ -17,6 +17,8 @@ from rasterio.vrt import WarpedVRT
 from rasterio.warp import Resampling, reproject
 from shapely.geometry import shape as shapely_shape
 
+from openamundsen_da.benchmark.extract.cases import analysis_event_contexts
+from openamundsen_da.benchmark.optical_reference import classify_reference, optical_reference_fields, read_optical_reference
 from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.io.paths import (
     abspath_relative_to,
@@ -28,12 +30,13 @@ from openamundsen_da.methods.pf.fraction_support import (
     _fallback_observation_dir_for_project,
     _netcdf_time_variable,
     _netcdf_variable_from_ref,
+    _scf_valid_pixels,
     _source_dataset_ref,
     _source_path_from_token,
 )
 from openamundsen_da.methods.viz.maps.config import DateSelector
 from openamundsen_da.methods.viz.station_meta import load_project_snow_station_table, load_setup_station_table
-from openamundsen_da.observer.class_config import load_observation_classes, load_wetsnow_classes
+from openamundsen_da.observer.class_config import load_wetsnow_classes
 from openamundsen_da.subdomain.manifest import SubdomainManifest
 from openamundsen_da.util.da_events import load_assimilation_events
 from openamundsen_da.util.landcover_mask import resolve_setup_landcover_grid
@@ -42,6 +45,7 @@ from openamundsen_da.util.observation_raster import (
     netcdf_band_index_for_token,
     open_netcdf_variable_raster,
 )
+from openamundsen_da.util.run_mode import read_run_mode
 from openamundsen_da.util.roi_grid import _find_grid_file, read_setup_roi, resolve_setup_grid_spec
 
 
@@ -561,6 +565,41 @@ def _observation_dir(project_dir: Path, observation: str) -> Path:
     return Path(abspath_relative_to(setup_dir, Path(str(raw_dir))))
 
 
+def is_top_level_subdomain_project(project_dir: Path) -> bool:
+    manifest_path = Path(project_dir) / "subdomains" / "subdomain_manifest.json"
+    return read_run_mode(project_dir) == "subdomain" and manifest_path.is_file()
+
+
+def optical_update_map_fields(context: StaticContext, date: pd.Timestamp) -> dict[str, np.ndarray]:
+    """Build the four acquisition-matched panels on the common evaluation support."""
+    from openamundsen_da.benchmark.optical_scores import optical_update_fields
+
+    if is_top_level_subdomain_project(context.project_dir):
+        raise ValueError("An optical_update panel requires a single project or subdomain leaf with its own SCF update weights")
+    settings = read_optical_reference(context.project_dir)
+    if settings is None:
+        raise ValueError("An optical_update panel requires data_assimilation.benchmark.optical_reference")
+    updates = analysis_event_contexts(context.project_dir, variables=["scf"])
+    matches = [update for update in updates if update.event_date == date.date()]
+    if len(matches) != 1:
+        raise ValueError(f"An optical_update panel requires exactly one SCF update on {date.date()}")
+    fields = optical_update_fields(setup_dir=context.setup_dir, project_dir=context.project_dir, context=matches[0])
+    fsc, valid_area = optical_reference_fields(
+        setup_dir=context.setup_dir, project_dir=context.project_dir, source=fields.source
+    )
+    observed = classify_reference(
+        fsc, valid_area, fsc_threshold=settings.fsc_thresholds[0], coverage_threshold=settings.coverage_thresholds[0]
+    )
+    arrays = {
+        "open_loop_binary": fields.control, "prior_probability": fields.prior,
+        "posterior_probability": fields.posterior, "observed_binary": observed,
+    }
+    if any(array.shape != context.roi_mask.shape for array in arrays.values()):
+        raise ValueError("Optical update fields must match the setup ROI grid")
+    valid = context.roi_mask & np.logical_and.reduce([np.isfinite(array) for array in arrays.values()])
+    return {name: np.where(valid, array, np.nan) for name, array in arrays.items()}
+
+
 def _observation_source_refs(project_dir: Path, observation: str, date: pd.Timestamp) -> tuple[ObservationRasterSource, ...]:
     summary = _load_summary(project_dir, observation)
     rows = summary[summary["date"] == pd.Timestamp(date).normalize()]
@@ -640,6 +679,7 @@ def _merge_observation_rasters(
             datasets,
             bounds=merge_bounds,
             nodata=np.nan,
+            dtype="float64",
             method="first",
         )
     arr = np.asarray(mosaic[0], dtype=float)
@@ -662,11 +702,9 @@ def _mask_observation_array(
 ) -> tuple[np.ndarray, np.ndarray]:
     invalid_mask = np.zeros(arr.shape, dtype=bool)
     if observation == "scf":
-        classes = load_observation_classes(project_dir, obs_key="snowcover")
-        invalid_classes = set(classes.get("cloud", [])) | set(classes.get("water", [])) | set(classes.get("nodata", []))
-        if invalid_classes:
-            invalid_mask = np.isin(arr, list(invalid_classes))
-            arr[invalid_mask] = np.nan
+        valid = _scf_valid_pixels(arr, nodata=None, project_dir=project_dir)
+        invalid_mask = ~valid & ~np.isnan(arr)
+        arr[~valid] = np.nan
     else:
         _wet, valid, _exclude = load_wetsnow_classes(project_dir)
         if valid:

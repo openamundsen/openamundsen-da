@@ -55,7 +55,7 @@ from openamundsen_da.core.constants import (
     LOGURU_FORMAT,
 )
 from openamundsen_da.terrain_units import read_terrain_unit_grid, terrain_unit_paths
-from openamundsen_da.core.forcing_persistence import validate_pbs_forcing
+from openamundsen_da.core.forcing_persistence import uses_evolving_forcing, validate_forcing_persistence
 from openamundsen_da.core.random_walk import regional_seed
 from openamundsen_da.core.terrain_forcing import FORCING_FILENAME, active_unit_ids, write_unit_forcing
 from openamundsen_da.util.stats import (
@@ -79,7 +79,7 @@ from openamundsen_da.util.storage_admission import (
     reused_accounting_summary,
 )
 from openamundsen_da.util.parallel import pick_max_workers
-from openamundsen_da.util.meteo import filter_and_write_meteo
+from openamundsen_da.util.meteo import filter_and_write_meteo, station_model_timestep
 from openamundsen_da.io.paths import (
     find_setup_yaml,
     find_step_yaml,
@@ -105,13 +105,13 @@ class PriorParams:
     sigma_rh: float
     sigma_sw: float
     semi_distributed: bool = False
-    random_walk: bool = False
+    evolving: bool = False
     region_id: str | None = None
     batch_smoother: bool = False
 
     @property
     def forcing_seed(self) -> int:
-        if self.random_walk or self.batch_smoother:
+        if self.evolving:
             return regional_seed(self.random_seed, self.region_id)
         return self.random_seed
 
@@ -132,8 +132,8 @@ def _read_prior_params(project_dir: Path) -> PriorParams:
     assimilation = cfg.get(DA_BLOCK) or {}
     da = assimilation.get(DA_PRIOR_BLOCK) or {}
     batch_smoother = assimilation.get("method") == "particle_batch_smoother"
-    if batch_smoother:
-        validate_pbs_forcing(assimilation)
+    if batch_smoother or "forcing_persistence" in assimilation:
+        validate_forcing_persistence(assimilation)
     _reject_removed_humidity_method_option(da, f"{DA_BLOCK}.{DA_PRIOR_BLOCK}")
     try:
         seed = int(da[DA_RANDOM_SEED])
@@ -148,7 +148,7 @@ def _read_prior_params(project_dir: Path) -> PriorParams:
             sigma_rh=float(da[DA_SIGMA_RH]),
             sigma_sw=float(da[DA_SIGMA_SW]),
             semi_distributed=(cfg[DA_BLOCK].get("spatial_mode") == "semi_distributed"),
-            random_walk="random_walk" in cfg[DA_BLOCK],
+            evolving=uses_evolving_forcing(assimilation),
             region_id=cfg[DA_BLOCK].get("forcing_region_id"),
             batch_smoother=batch_smoother,
         )
@@ -228,7 +228,7 @@ def _write_info(
         f"  delta_Td (dew point additive): {delta_rh:+.3f}",
         f"  shortwave factor f_sw: {f_sw:.3f}",
         "",
-        "Date filter (inclusive):",
+        "Model window (inclusive):",
         f"  start_date: {start}",
         f"  end_date:   {end}",
         "",
@@ -259,6 +259,7 @@ def _build_member(
     input_meteo_dir: Path,
     units: list[int] | None = None,
     evolving: bool = False,
+    model_timestep: pd.Timedelta | None = None,
 ) -> None:
     """Prepare station inputs and record the forcing corrections for one member."""
     meteo_dir, _ = _make_member_dirs(member_root)
@@ -270,7 +271,7 @@ def _build_member(
         (member_root / FORCING_FILENAME).unlink(missing_ok=True)
         station_t, station_p, station_td, station_sw = corrections
     filter_and_write_meteo(
-        src_dir=input_meteo_dir, dst_dir=meteo_dir, start=start, end=end,
+        src_dir=input_meteo_dir, dst_dir=meteo_dir, start=start, end=end, model_timestep=model_timestep,
         delta_t=station_t, f_p=station_p, delta_rh=station_td, f_sw=station_sw,
     )
     _write_info(
@@ -299,7 +300,7 @@ def _prior_forcing_input_inventory(
     project_dir: Path,
     step_dir: Path,
 ) -> list[dict[str, object]]:
-    files = recursive_files(input_meteo_dir)
+    files = [find_setup_yaml(setup_dir), *recursive_files(input_meteo_dir)]
     if _read_prior_params(project_dir).semi_distributed:
         files.append(terrain_unit_paths(project_dir)[0])
     files.extend(project_dir.glob("*.yml"))
@@ -338,6 +339,11 @@ def validate_prior_forcing_manifest(
     manifest = load_manifest(manifest_path)
     if manifest is None:
         raise FileNotFoundError(f"Missing prior-forcing manifest: {manifest_path}")
+    if "station_input_timestep" not in manifest:
+        raise RuntimeError(
+            f"Staged forcing predates model-clock aggregation support: {manifest_path}. "
+            "Prepare and run a fresh project from the source configuration."
+        )
     if manifest.get("prior_forcing_schema_version") != 2 or manifest.get("status") != "complete":
         raise ValueError(f"Unsupported or incomplete prior-forcing manifest: {manifest_path}")
     params = _read_prior_params(project_dir)
@@ -354,6 +360,7 @@ def validate_prior_forcing_manifest(
         "rng_scheme": RNG_SCHEME,
         "event_key": params.event_key(step_dir, start),
         "event_seed": keyed_seed(params.forcing_seed, "initial_forcing", params.event_key(step_dir, start)),
+        "station_input_timestep": str(station_model_timestep(setup_dir, step_dir)),
         "window_start": start.isoformat(),
         "window_end": end.isoformat(),
     }
@@ -450,6 +457,8 @@ def build_prior_ensemble(
     )
     logger.info("Dates (inclusive): {s} .. {e}", s=str(start), e=str(end))
 
+    model_timestep = station_model_timestep(project_dir.parent.parent, step_dir)
+
     # Prepare open_loop
     open_loop_root = open_loop_dir_for_step(step_dir)
     if open_loop_root.exists() and not overwrite:
@@ -459,6 +468,7 @@ def build_prior_ensemble(
         filter_and_write_meteo(
             src_dir=input_meteo_dir,
             dst_dir=meteo_ol,
+            model_timestep=model_timestep,
             start=start,
             end=end,
             delta_t=0.0,
@@ -528,8 +538,7 @@ def build_prior_ensemble(
             source="prior_forcing_reconciliation",
         ), source="prior_forcing_reused").as_dict()
 
-    evolving = params.random_walk or params.batch_smoother
-    units = [1] if evolving else None
+    units = [1] if params.evolving else None
     if params.semi_distributed:
         units = active_unit_ids(read_terrain_unit_grid(project_dir))
     workers = pick_max_workers(max_workers, fallback=params.ensemble_size, limit=len(tasks))
@@ -549,7 +558,8 @@ def build_prior_ensemble(
                 random_seed=seed,
                 input_meteo_dir=src_dir,
                 units=units,
-                evolving=evolving,
+                evolving=params.evolving,
+                model_timestep=model_timestep,
             )
     else:
         with cf.ProcessPoolExecutor(max_workers=workers) as ex:
@@ -567,7 +577,8 @@ def build_prior_ensemble(
                     seed,
                     src_dir,
                     units,
-                    evolving,
+                    params.evolving,
+                    model_timestep,
                 ): f"member_{i:03d}"
                 for i, member_root, delta_t, f_p, delta_rh, f_sw, src_dir in tasks
             }
@@ -613,6 +624,7 @@ def build_prior_ensemble(
             "rng_scheme": RNG_SCHEME,
             "event_key": params.event_key(step_dir, start),
             "event_seed": keyed_seed(params.forcing_seed, "initial_forcing", params.event_key(step_dir, start)),
+            "station_input_timestep": str(model_timestep),
             "window_start": start.isoformat(),
             "window_end": end.isoformat(),
             "members": perturbations,

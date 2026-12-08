@@ -317,7 +317,7 @@ observations:
       period_start: '2020-10-01'
       period_end: '2021-06-30'
       requested: 39
-      selected: 24
+      selected: 27
       min_spacing_days: 1
       achieved_min_spacing_days: 5
       reason: all eligible observations withheld | no observation passed quality screening
@@ -336,7 +336,7 @@ observations:
       status: selected
       preferred_date: '2020-10-10'
       offset_days: 2
-      quality_for_ranking: '2273'
+      quality_for_ranking: '4589'
       available: 2
       eligible: 1
       withheld: 0
@@ -359,21 +359,16 @@ observations:
       status: selected
       preferred_date: '2020-10-30'
       offset_days: 1
-      quality_for_ranking: '1084'
+      quality_for_ranking: '1560'
       available: 1
       eligible: 1
       withheld: 0
-    - date: '2020-11-07'
-      observation_time: '2020-11-07T10:22:31.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2020_11_07.tif
-      target_date: '2020-11-05'
-      status: selected
-      preferred_date: '2020-11-07'
-      offset_days: 2
-      quality_for_ranking: '3279'
+    - target_date: '2020-11-05'
+      status: missed
+      reason: all eligible observations withheld
       available: 1
       eligible: 1
-      withheld: 0
+      withheld: 1
     - date: '2020-11-14'
       observation_time: '2020-11-14T10:13:01.024000Z'
       source_id: s2_fsc_snowflake_rofental_2020_11_14.tif
@@ -381,7 +376,7 @@ observations:
       status: selected
       preferred_date: '2020-11-14'
       offset_days: 2
-      quality_for_ranking: '3281'
+      quality_for_ranking: '6653'
       available: 1
       eligible: 1
       withheld: 0
@@ -392,7 +387,7 @@ observations:
       status: selected
       preferred_date: '2020-11-19'
       offset_days: 0
-      quality_for_ranking: '1787'
+      quality_for_ranking: '4139'
       available: 1
       eligible: 1
       withheld: 0
@@ -403,7 +398,7 @@ observations:
       status: selected
       preferred_date: '2020-11-24'
       offset_days: -2
-      quality_for_ranking: '2380'
+      quality_for_ranking: '6605'
       available: 1
       eligible: 1
       withheld: 0
@@ -420,16 +415,21 @@ observations:
       status: selected
       preferred_date: '2020-12-12'
       offset_days: 2
-      quality_for_ranking: '2377'
+      quality_for_ranking: '4141'
       available: 1
       eligible: 1
       withheld: 0
-    - target_date: '2020-12-17'
-      status: missed
-      reason: all eligible observations withheld
+    - date: '2020-12-19'
+      observation_time: '2020-12-19T10:13:29.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2020_12_19.tif
+      target_date: '2020-12-17'
+      status: selected
+      preferred_date: '2020-12-19'
+      offset_days: 2
+      quality_for_ranking: '6653'
       available: 1
       eligible: 1
-      withheld: 1
+      withheld: 0
     - target_date: '2020-12-24'
       status: missed
       reason: no observations within timing tolerance and active period
@@ -449,15 +449,20 @@ observations:
       status: selected
       preferred_date: '2021-01-08'
       offset_days: 1
-      quality_for_ranking: '2756'
+      quality_for_ranking: '4672'
       available: 1
       eligible: 1
       withheld: 0
-    - target_date: '2021-01-14'
-      status: missed
-      reason: no observation passed quality screening
+    - date: '2021-01-13'
+      observation_time: '2021-01-13T10:14:01.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_01_13.tif
+      target_date: '2021-01-14'
+      status: selected
+      preferred_date: '2021-01-13'
+      offset_days: -1
+      quality_for_ranking: '1225'
       available: 1
-      eligible: 0
+      eligible: 1
       withheld: 0
     - target_date: '2021-01-21'
       status: missed
@@ -478,7 +483,7 @@ observations:
       status: selected
       preferred_date: '2021-02-05'
       offset_days: 1
-      quality_for_ranking: '5097'
+      quality_for_ranking: '6653'
       available: 1
       eligible: 1
       withheld: 0
@@ -489,7 +494,7 @@ observations:
       status: selected
       preferred_date: '2021-02-12'
       offset_days: 1
-      quality_for_ranking: '3815'
+      quality_for_ranking: '6140'
       available: 1
       eligible: 1
       withheld: 0
@@ -500,7 +505,7 @@ observations:
       status: selected
       preferred_date: '2021-02-20'
       offset_days: 2
-      quality_for_ranking: '5147'
+      quality_for_ranking: '6653'
       available: 2
       eligible: 2
       withheld: 0
@@ -517,7 +522,7 @@ observations:
       status: selected
       preferred_date: '2021-03-02'
       offset_days: -2
-      quality_for_ranking: '4478'
+      quality_for_ranking: '6606'
       available: 1
       eligible: 1
       withheld: 0
@@ -528,7 +533,7 @@ observations:
       status: selected
       preferred_date: '2021-03-09'
       offset_days: -2
-      quality_for_ranking: '999'
+      quality_for_ranking: '1771'
       available: 1
       eligible: 1
       withheld: 0
@@ -539,7 +544,7 @@ observations:
       status: selected
       preferred_date: '2021-03-19'
       offset_days: 1
-      quality_for_ranking: '4637'
+      quality_for_ranking: '5582'
       available: 1
       eligible: 1
       withheld: 0
@@ -550,21 +555,21 @@ observations:
       status: selected
       preferred_date: '2021-03-24'
       offset_days: -1
-      quality_for_ranking: '5195'
+      quality_for_ranking: '6653'
       available: 1
       eligible: 1
       withheld: 0
-    - date: '2021-04-01'
-      observation_time: '2021-04-01T10:15:59.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_04_01.tif
+    - date: '2021-04-03'
+      observation_time: '2021-04-03T10:10:21.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_04_03.tif
       target_date: '2021-04-01'
       status: selected
-      preferred_date: '2021-04-01'
-      offset_days: 0
-      quality_for_ranking: '4074'
+      preferred_date: '2021-04-03'
+      offset_days: 2
+      quality_for_ranking: '5418'
       available: 2
       eligible: 2
-      withheld: 0
+      withheld: 1
     - date: '2021-04-08'
       observation_time: '2021-04-08T10:05:49.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_04_08.tif
@@ -572,16 +577,21 @@ observations:
       status: selected
       preferred_date: '2021-04-08'
       offset_days: 0
-      quality_for_ranking: '4515'
+      quality_for_ranking: '6275'
       available: 2
       eligible: 1
       withheld: 0
-    - target_date: '2021-04-15'
-      status: missed
-      reason: all eligible observations withheld
+    - date: '2021-04-16'
+      observation_time: '2021-04-16T10:20:21.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_04_16.tif
+      target_date: '2021-04-15'
+      status: selected
+      preferred_date: '2021-04-16'
+      offset_days: 1
+      quality_for_ranking: '6031'
       available: 1
       eligible: 1
-      withheld: 1
+      withheld: 0
     - date: '2021-04-23'
       observation_time: '2021-04-23T10:10:21.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_04_23.tif
@@ -589,7 +599,7 @@ observations:
       status: selected
       preferred_date: '2021-04-23'
       offset_days: 1
-      quality_for_ranking: '4395'
+      quality_for_ranking: '6546'
       available: 1
       eligible: 1
       withheld: 0
@@ -600,7 +610,7 @@ observations:
       status: selected
       preferred_date: '2021-04-28'
       offset_days: -1
-      quality_for_ranking: '3104'
+      quality_for_ranking: '4903'
       available: 1
       eligible: 1
       withheld: 0
@@ -611,7 +621,7 @@ observations:
       status: selected
       preferred_date: '2021-05-08'
       offset_days: 2
-      quality_for_ranking: '3046'
+      quality_for_ranking: '4117'
       available: 1
       eligible: 1
       withheld: 0
@@ -628,44 +638,49 @@ observations:
       status: selected
       preferred_date: '2021-05-18'
       offset_days: -2
-      quality_for_ranking: '1048'
+      quality_for_ranking: '1752'
       available: 1
       eligible: 1
       withheld: 0
-    - date: '2021-05-26'
-      observation_time: '2021-05-26T10:20:21.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_05_26.tif
+    - date: '2021-05-28'
+      observation_time: '2021-05-28T10:05:59.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_05_28.tif
       target_date: '2021-05-27'
       status: selected
-      preferred_date: '2021-05-26'
-      offset_days: -1
-      quality_for_ranking: '3982'
+      preferred_date: '2021-05-28'
+      offset_days: 1
+      quality_for_ranking: '6201'
       available: 2
       eligible: 2
-      withheld: 1
+      withheld: 0
     - target_date: '2021-06-03'
       status: missed
       reason: no observation passed quality screening
       available: 1
       eligible: 0
       withheld: 0
-    - target_date: '2021-06-10'
-      status: missed
-      reason: all eligible observations withheld
+    - date: '2021-06-12'
+      observation_time: '2021-06-12T10:10:31.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_06_12.tif
+      target_date: '2021-06-10'
+      status: selected
+      preferred_date: '2021-06-12'
+      offset_days: 2
+      quality_for_ranking: '6461'
       available: 1
       eligible: 1
-      withheld: 1
-    - date: '2021-06-15'
-      observation_time: '2021-06-15T10:20:21.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_06_15.tif
+      withheld: 0
+    - date: '2021-06-17'
+      observation_time: '2021-06-17T10:05:59.026000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_06_17.tif
       target_date: '2021-06-17'
       status: selected
-      preferred_date: '2021-06-15'
-      offset_days: -2
-      quality_for_ranking: '2949'
+      preferred_date: '2021-06-17'
+      offset_days: 0
+      quality_for_ranking: '5198'
       available: 2
       eligible: 2
-      withheld: 0
+      withheld: 1
     - date: '2021-06-22'
       observation_time: '2021-06-22T10:10:31.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_06_22.tif
@@ -673,7 +688,7 @@ observations:
       status: selected
       preferred_date: '2021-06-22'
       offset_days: -2
-      quality_for_ranking: '1062'
+      quality_for_ranking: '3155'
       available: 2
       eligible: 1
       withheld: 0
@@ -681,47 +696,39 @@ observations:
     - date: '2020-10-08'
       observation_time: '2020-10-08T10:20:31.024000Z'
       source_id: s2_fsc_snowflake_rofental_2020_10_08.tif
-      reason: support_coverage_ratio=0.0201413 fails min_support_coverage_ratio=0.1
-    - date: '2020-12-19'
-      observation_time: '2020-12-19T10:13:29.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2020_12_19.tif
+      reason: support_coverage_ratio=0.0621626 fails min_support_coverage_ratio=0.1
+    - date: '2020-11-07'
+      observation_time: '2020-11-07T10:22:31.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2020_11_07.tif
       reason: withheld
-    - date: '2021-01-13'
-      observation_time: '2021-01-13T10:14:01.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_01_13.tif
-      reason: support_coverage_ratio=0.0632797 fails min_support_coverage_ratio=0.1
-    - date: '2021-01-18'
-      observation_time: '2021-01-18T10:12:49.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_01_18.tif
-      reason: support_coverage_ratio=0.0187885 fails min_support_coverage_ratio=0.1
     - date: '2021-02-27'
       observation_time: '2021-02-27T10:10:29.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_02_27.tif
-      reason: support_coverage_ratio=0.00646325 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.022783 fails min_support_coverage_ratio=0.1
+    - date: '2021-04-01'
+      observation_time: '2021-04-01T10:15:59.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_04_01.tif
+      reason: withheld
     - date: '2021-04-06'
       observation_time: '2021-04-06T10:20:21.025000Z'
       source_id: s2_fsc_snowflake_rofental_2021_04_06.tif
-      reason: support_coverage_ratio=0.0264542 fails min_support_coverage_ratio=0.1
-    - date: '2021-04-16'
-      observation_time: '2021-04-16T10:20:21.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_04_16.tif
-      reason: withheld
-    - date: '2021-05-28'
-      observation_time: '2021-05-28T10:05:59.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_05_28.tif
+      reason: support_coverage_ratio=0.0507954 fails min_support_coverage_ratio=0.1
+    - date: '2021-05-31'
+      observation_time: '2021-05-31T10:15:59.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_05_31.tif
       reason: withheld
     - date: '2021-06-05'
       observation_time: '2021-06-05T10:20:21.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_06_05.tif
-      reason: support_coverage_ratio=0.0252518 fails min_support_coverage_ratio=0.1
-    - date: '2021-06-12'
-      observation_time: '2021-06-12T10:10:31.024000Z'
-      source_id: s2_fsc_snowflake_rofental_2021_06_12.tif
+      reason: support_coverage_ratio=0.0441433 fails min_support_coverage_ratio=0.1
+    - date: '2021-06-15'
+      observation_time: '2021-06-15T10:20:21.024000Z'
+      source_id: s2_fsc_snowflake_rofental_2021_06_15.tif
       reason: withheld
     - date: '2021-06-25'
       observation_time: '2021-06-25T10:20:21.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_06_25.tif
-      reason: support_coverage_ratio=0.00571171 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0135681 fails min_support_coverage_ratio=0.1
   station_hs:
     settings:
       reschedule: true
