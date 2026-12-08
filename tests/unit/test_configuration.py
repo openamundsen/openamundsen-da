@@ -581,3 +581,16 @@ def test_wet_verification_requires_wet_operator_and_instantaneous_liquid_water(t
         load_project_configuration(project_dir)
     setup.write_text(setup.read_text() + "      - {name: liquid_water_content_instantaneous, var: snow.liquid_water_content}\n")
     assert load_project_configuration(project_dir).project_dir == project_dir
+
+
+@pytest.mark.parametrize("setting,message", [
+    ("'true'", "must be a boolean"), ("true", "requires semi_distributed mode"),
+    ("true\n  method: particle_batch_smoother", "requires the particle filter"),
+    ("true\n  method: ensemble_open_loop", "requires the particle filter"),
+])
+def test_ensemble_diversity_configuration(tmp_path, setting, message):
+    project = _write_valid_project(tmp_path)
+    path = project / "winter.yml"
+    path.write_text(path.read_text().replace("data_assimilation:", f"data_assimilation:\n  ensemble_diversity: {setting}"))
+    with pytest.raises(ProjectValidationError, match=message):
+        load_project_configuration(project)

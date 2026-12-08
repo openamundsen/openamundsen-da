@@ -524,3 +524,9 @@ station altitudes distributed by the upstream Rofental example, including
 ## Observation Planner
 
 Run `pytest -q tests/unit -k planner` for the Observation Planner contracts. The Rofental replay regenerates schedules and grouped reporting details from the four shipped CSV inventories using the corresponding project bounds. It checks the reviewed assignments, withheld observations and timeline counts. Planner tests also cover inventory-only drafts and the final propagation step required by the particle filter.
+
+## Terrain PF diagnostics
+
+Terrain PF diagnostic tests cover paired weighted SWE and snow-depth spread, actual
+resampling ancestry, accepted-unit summaries and exact-time GeoTIFF/NetCDF state
+means. Run `pytest -q tests/unit/test_*diversity*.py tests/unit/test_terrain_state_means.py`.

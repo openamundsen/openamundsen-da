@@ -285,6 +285,7 @@ def test_leaf_station_transfer_retains_verified_unit_evidence_and_reports_local_
         "start_date: '2023-01-01'\n"
         "data_assimilation:\n"
         "  spatial_mode: semi_distributed\n"
+        "  ensemble_diversity: true\n"
         "  station: {transfer: {selection: background_correlation, min_abs_correlation: 0.3}}\n"
         "  assimilation_events: [{date: 2023-01-07, variable: station_hs}]\n"
         f"  output: {{retention: {retention}}}\n",
@@ -305,6 +306,9 @@ def test_leaf_station_transfer_retains_verified_unit_evidence_and_reports_local_
     )
     selection = step / "assim" / "station_selection_20230107.csv"
     selection.write_text("unit_id,station_id,used\n1,example,True\n")
+    diversity = [step / "assim" / name for name in ("terrain_diversity.csv", "terrain_diversity_summary.csv")]
+    for path in diversity:
+        path.write_text("fixture\n")
     render = project / "results" / "render_completion_manifest.json"
     shared = [project / "results/grids/da_output_grids.nc",
               finalization_mod.project_plots_maps_collection_pdf_path(project), render]
@@ -321,7 +325,7 @@ def test_leaf_station_transfer_retains_verified_unit_evidence_and_reports_local_
 
     finalized = finalization_mod.finalize_leaf(subdomain)
     retained = {row["path"] for row in finalized["retained_support"]}
-    for path in (*terrain_analysis_paths(step), selection):
+    for path in (*terrain_analysis_paths(step), selection, *diversity):
         assert str(path.relative_to(subdomain.setup_dir)) in retained
     manifest = SimpleNamespace(project_dir=project, subdomains={"S1": subdomain})
     assert resolve_subdomain_event_plan(manifest, require_artifacts=True)[0]["status"] == "kept"
@@ -343,4 +347,8 @@ def test_leaf_station_transfer_retains_verified_unit_evidence_and_reports_local_
     assert summary["ess_norm_mean"] == pytest.approx(rows.at[1, "ess"] / 2)
     selection.unlink()
     with pytest.raises(SubdomainEventSupportError, match="Missing station transfer selection"):
+        resolve_subdomain_event_plan(manifest, require_artifacts=True)
+    selection.write_text("unit_id,station_id,used\n1,example,True\n")
+    diversity[-1].unlink()
+    with pytest.raises(SubdomainEventSupportError, match="Missing terrain diversity"):
         resolve_subdomain_event_plan(manifest, require_artifacts=True)

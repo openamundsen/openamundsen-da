@@ -7,45 +7,13 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import rasterio
 from loguru import logger
 
-from openamundsen_da.io.model_grids import ModelGridFormat, configured_model_grid_format, model_grid_reader
-from openamundsen_da.io.paths import default_results_dir
+from openamundsen_da.io.model_grids import configured_model_grid_format
 from openamundsen_da.methods.pf.station_selection import StationCandidate, StationSelection, select_stations
-from openamundsen_da.util.grid_roi import validate_model_grid
+from openamundsen_da.methods.pf.terrain_state_means import terrain_unit_forecasts
 from openamundsen_da.util.roi_grid import SetupGridSpec
 from openamundsen_da.util.station_da import StationTransferConfig
-
-
-def _unit_forecasts(
-    setup_dir: Path,
-    members: list[Path],
-    date: datetime,
-    spec: SetupGridSpec,
-    unit_grid: np.ndarray,
-) -> pd.DataFrame:
-    """Average the fixed active footprint, propagating each invalid cell to its unit."""
-    grid_format = configured_model_grid_format(setup_dir)
-    if grid_format == ModelGridFormat.GEOTIFF and (date.second or date.microsecond):
-        raise ValueError(f"GeoTIFF model grids cannot resolve a subminute station event at {date}")
-    reader = model_grid_reader(grid_format)
-    active = unit_grid > 0
-    units, inverse, counts = np.unique(unit_grid[active], return_inverse=True, return_counts=True)
-    means = {}
-    for member in members:
-        grid_slice = reader.resolve(default_results_dir(member), "hs_instantaneous", date)
-        path = grid_slice.path
-        if grid_slice.kind == "netcdf":
-            path = f'NETCDF:"{path}":{grid_slice.nc_var}'
-        with rasterio.open(path) as src:
-            if src.crs is None:
-                raise ValueError(f"Station transfer model grid has no CRS: {path}")
-            validate_model_grid(src.shape, src.transform, src.crs, spec)
-            depths = src.read(grid_slice.band, masked=True)[active].astype(float).filled(np.nan)
-        depths[~np.isfinite(depths) | (depths < 0)] = np.nan
-        means[member.name] = np.bincount(inverse, weights=depths) / counts
-    return pd.DataFrame(means, index=units)
 
 
 def _maximum_distances(
@@ -82,7 +50,9 @@ def select_unit_evidence(
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[int, StationSelection]]:
     """Return effective per-point evidence, selection diagnostics and each unit's outcome."""
     member_ids = [member.name for member in members]
-    forecasts = _unit_forecasts(setup_dir, members, date, spec, unit_grid)
+    forecasts = terrain_unit_forecasts(
+        members, date, spec, unit_grid, configured_model_grid_format(setup_dir), "hs_instantaneous",
+    )
     expected = pd.MultiIndex.from_product([forecasts.index, member_ids], names=["unit_id", "member_id"])
     if (
         terrain_prior.index.names != expected.names

@@ -718,6 +718,13 @@ threshold separately. After resampling, a child inherits all state layers at
 each cell and the forcing corrections for its unit from the selected parent.
 A unit without an accepted observation carries its weights and states forward.
 
+For the semi-distributed particle filter, set `data_assimilation.ensemble_diversity: true`
+to record snow-state spread and parent retention for each terrain unit. The default is `false`. Enable instantaneous
+setup grid outputs for `snow.swe` (named `swe_instantaneous`) and `snow.depth`
+(named `snowdepth_instantaneous`) at every analysis time, without temporal
+aggregation. Both GeoTIFF and NetCDF are supported.
+[Diagnostic tables]({{ site.baseurl }}{% link output-data.md %}#terrain-ensemble-diversity)
+
 Schedule one of `scf`, `wet_snow`, `station_hs` or `station_swe` per date.
 Wet snow line altitude (`wet_snow_line`) currently requires the domain-wide
 filter. For station observations, the simulation at the station cell informs
