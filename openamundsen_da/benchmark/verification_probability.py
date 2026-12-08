@@ -1,4 +1,4 @@
-"""Retain forecast snow-presence probabilities at requested verification times."""
+"""Retain ensemble classification probabilities at requested verification times."""
 
 from __future__ import annotations
 
@@ -17,6 +17,9 @@ from pyproj import CRS
 
 from openamundsen_da import __version__
 from openamundsen_da.benchmark.optical_reference import optical_model_operator
+from openamundsen_da.benchmark.wet_probability_operator import wet_member_grid, wet_snow_operator_attrs
+from openamundsen_da.core.config import merge_configs
+from openamundsen_da.io.model_grids import configured_model_grid_format, configured_snow_layer_count
 from openamundsen_da.io.paths import (
     default_results_dir,
     find_project_yaml,
@@ -26,12 +29,14 @@ from openamundsen_da.io.paths import (
     member_dir_for_index,
     member_run_manifest_path,
     project_results_root,
+    read_step_config,
 )
-from openamundsen_da.manifests import sha256_file
+from openamundsen_da.manifests import load_manifest, sha256_file
 from openamundsen_da.methods.daily_aoi_series import step_start_end
 from openamundsen_da.methods.h_of_x.model_scf import compute_model_scf_grid
 from openamundsen_da.methods.observation_evidence import support_member_index
 from openamundsen_da.methods.pbs.grids import grid_coordinates
+from openamundsen_da.methods.pbs.windows import window_root
 from openamundsen_da.methods.pf.terrain_analysis import load_terrain_prior
 from openamundsen_da.methods.pf.weights import load_prior_weights, prior_weight_paths
 from openamundsen_da.terrain_units import read_terrain_unit_grid, terrain_unit_paths
@@ -46,15 +51,18 @@ from openamundsen_da.util.roi_grid import (
     ensure_setup_roi_vector,
     resolve_setup_grid_spec,
 )
+from openamundsen_da.util.verification_times import SNOW_PRESENCE, VERIFICATION_FIELDS
 from openamundsen_da.util.yaml_utils import read_yaml_mapping
 
 
-def verification_probability_path(project_dir: Path, model_time: datetime) -> Path:
+def verification_probability_path(project_dir: Path, model_time: datetime, *, field: str = SNOW_PRESENCE) -> Path:
     """Return one stable path per naive model-clock instant."""
+    if field not in VERIFICATION_FIELDS:
+        raise ValueError(f"Unknown verification field: {field!r}")
     if model_time.tzinfo is not None:
         raise ValueError("Verification model_time must be a naive model-clock datetime")
     name = model_time.isoformat(timespec="auto").replace("-", "").replace(":", "")
-    return project_results_root(project_dir) / "verification" / "snow_presence_probability" / f"{name}.nc"
+    return project_results_root(project_dir) / "verification" / field / f"{name}.nc"
 
 
 def _source_commit() -> str:
@@ -75,10 +83,29 @@ def _source_commit() -> str:
 
 def _unassimilated(da):
     # Older standalone verification exports used an explicit empty event list.
-    return da.get("method") == "ensemble_open_loop" or da.get("assimilation_events") == []
+    return da.get("method") == "ensemble_open_loop" or (
+        da.get("method") != "particle_batch_smoother" and da.get("assimilation_events") == []
+    )
 
 
-def _entry_weights(project_dir, step_dir, previous, member_ids, spec, da):
+def _smoothing_weights(project_dir, step_dir, index):
+    directory = window_root(project_dir) / step_dir.name
+    manifest_path = directory / "analysis_manifest.json"
+    weights_path = directory / "weights.csv"
+    manifest = load_manifest(manifest_path)
+    if manifest is None:
+        raise FileNotFoundError(f"Missing PBS window analysis: {manifest_path}")
+    hashes = manifest.get("sha256")
+    if (manifest.get("pbs_analysis_version") != 1 or not isinstance(hashes, dict)
+            or hashes.get("weights.csv") != sha256_file(weights_path)):
+        raise ValueError(f"Invalid PBS weight ledger: {weights_path}")
+    weights = pd.read_csv(weights_path).set_index(["unit_id", "member_id"])["weight"]
+    if not weights.index.is_unique or len(weights) != len(index) or not index.isin(weights.index).all():
+        raise ValueError(f"PBS weights must contain exactly the verification supports and members: {weights_path}")
+    return weights.loc[index].to_numpy(dtype=float), sha256_file(manifest_path)
+
+
+def _verification_weights(project_dir, step_dir, previous, member_ids, spec, da):
     shape = (spec.rows, spec.cols)
     spatial = da.get("spatial_mode") == "semi_distributed"
     if spatial:
@@ -90,7 +117,12 @@ def _entry_weights(project_dir, step_dir, previous, member_ids, spec, da):
     else:
         units = np.array([1])
         lookup = np.ones(shape, dtype=np.intp)
-    if _unassimilated(da):
+    if da.get("method") == "particle_batch_smoother":
+        index = support_member_index(units if spatial else None, member_ids)
+        weights, digest = _smoothing_weights(project_dir, step_dir, index)
+        weights = weights.reshape(len(units), len(member_ids))
+        basis = "terrain_window_final" if spatial else "domain_window_final"
+    elif _unassimilated(da):
         basis = "uniform_no_assimilation"
         weights = np.full((len(units), len(member_ids)), 1.0 / len(member_ids))
         digest = None
@@ -106,15 +138,16 @@ def _entry_weights(project_dir, step_dir, previous, member_ids, spec, da):
         basis = "domain_window_entry"
     if (not np.isfinite(weights).all() or (weights < 0).any()
             or not np.allclose(weights.sum(axis=1), 1.0, atol=1e-12, rtol=0)):
-        raise ValueError(f"Invalid incoming probability weights in {step_dir}")
+        raise ValueError(f"Invalid verification probability weights in {step_dir}")
     return lookup, np.pad(weights, ((1, 0), (0, 0))), basis, digest
 
 
 def write_verification_probability(
     setup_dir: Path, project_dir: Path, step_dir: Path, model_time: datetime, observation_times: tuple[datetime, ...],
+    *, field: str = SNOW_PRESENCE,
 ) -> Path:
-    """Reduce propagated members on the model grid with weights entering their window."""
-    path = verification_probability_path(project_dir, model_time)
+    """Reduce members on the model grid using PF window-entry or final PBS smoothing weights."""
+    path = verification_probability_path(project_dir, model_time, field=field)
     if not observation_times or any(t.utcoffset() != timedelta(0) for t in observation_times):
         raise ValueError("Verification requires at least one timezone-aware UTC observation time")
     requested = sorted({t.astimezone(UTC).isoformat() for t in observation_times})
@@ -139,24 +172,37 @@ def write_verification_probability(
         raise ValueError(f"Verification requires every configured ensemble member in {step_dir}")
     spec = resolve_setup_grid_spec(setup_dir)
     previous = steps[position - 1] if position else None
-    lookup, weights, basis, ledger_digest = _entry_weights(project_dir, step_dir, previous, ids, spec, da)
-    method, variable, params = optical_model_operator(project_dir)
+    lookup, weights, basis, ledger_digest = _verification_weights(project_dir, step_dir, previous, ids, spec, da)
+    if field == SNOW_PRESENCE:
+        method, variable, params = optical_model_operator(project_dir)
+        operator = {"model_hs_threshold_m": float(params.h0)}
+        long_name = "Ensemble probability of snow depth above threshold"
+    else:
+        operator = wet_snow_operator_attrs(project_dir)
+        fmt = configured_model_grid_format(setup_dir)
+        setup = read_yaml_mapping(find_setup_yaml(setup_dir), error_cls=ValueError)
+        layer_count = configured_snow_layer_count(merge_configs(setup, project, read_step_config(step_dir)))
+        long_name = "Ensemble probability of model-classified wet snow"
     roi = ensure_setup_roi_vector(setup_dir)
     landcover = resolve_landcover_mask(setup_dir, project_dir)
     probability = np.zeros(lookup.shape)
     valid = lookup > 0
     member_inputs = {}
     for j, member in enumerate(members):
-        binary = compute_model_scf_grid(
-            setup_dir=setup_dir, project_dir=project_dir, results_dir=default_results_dir(member),
-            aoi_path=roi, landcover_cfg=landcover, date=model_time, method=method, variable=variable,
-            params=params, expected_grid=spec,
-        )
+        results = default_results_dir(member)
+        if field == SNOW_PRESENCE:
+            binary = compute_model_scf_grid(
+                setup_dir=setup_dir, project_dir=project_dir, results_dir=results,
+                aoi_path=roi, landcover_cfg=landcover, date=model_time, method=method, variable=variable,
+                params=params, expected_grid=spec,
+            )
+        else:
+            binary = wet_member_grid(results, model_time, roi, landcover, spec, fmt, operator, layer_count)
         valid &= np.isfinite(binary)
         probability += binary * weights[lookup, j]
         run_manifest = member_run_manifest_path(member)
         member_inputs[member.name] = {
-            "snow_presence_sha256": hashlib.sha256(binary.astype("<f8").tobytes()).hexdigest(),
+            field.removesuffix("_probability") + "_sha256": hashlib.sha256(binary.astype("<f8").tobytes()).hexdigest(),
             "member_run_sha256": sha256_file(run_manifest) if run_manifest.exists() else None,
         }
     probability = np.where(valid, np.clip(probability, 0, 1), np.nan)
@@ -165,9 +211,8 @@ def write_verification_probability(
         raise ValueError("Verification NetCDF requires a rectilinear model grid with two spatial axes")
     x, y = grid_coordinates(spec)
     coords = {"time": [model_utc.tz_localize(None).to_datetime64()], "x": x, "y": y}
-    field = "snow_presence_probability"
     dataset = xr.Dataset({field: (("time", "y", "x"), probability[None, :, :])}, coords=coords)
-    dataset[field].attrs.update(units="1", grid_mapping="crs", long_name="Ensemble probability of snow depth above threshold")
+    dataset[field].attrs.update(units="1", grid_mapping="crs", long_name=long_name)
     dataset.time.attrs.update(standard_name="time", timezone="UTC")
     for axis in crs.cs_to_cf():
         dataset[axis["axis"].lower()].attrs.update(axis)
@@ -180,7 +225,7 @@ def write_verification_probability(
         window_start=start.isoformat(), window_end=end.isoformat(),
         terrain_mapping_sha256=sha256_file(terrain_map) if terrain_map else "",
         model_time=model_time.isoformat(), model_time_utc=model_utc.isoformat(),
-        observation_times_utc=json.dumps(requested), model_hs_threshold_m=float(params.h0),
+        observation_times_utc=json.dumps(requested), **operator,
         weight_basis=basis, member_count=len(ids), member_inputs=json.dumps(member_inputs, sort_keys=True),
         weight_manifest_sha256=ledger_digest or "", project_config_sha256=sha256_file(project_yaml),
         setup_config_sha256=sha256_file(find_setup_yaml(setup_dir)),

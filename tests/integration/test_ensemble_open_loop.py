@@ -54,7 +54,10 @@ def _make_projects(root: Path, forcing_mode: str) -> tuple[Path, Path]:
                 "precipitation": {"std_24h": 0.1 if forcing_mode == "walk" else 0, "centering": "mean"},
                 "shortwave": {"std_24h": 0},
             }
-        da["output"]["verification"] = {"snow_presence_probability": {"times": list(VERIFICATION_TIMES)}}
+        da["output"]["verification"] = {
+            "snow_presence_probability": {"times": list(VERIFICATION_TIMES)},
+            "wet_snow_probability": {"times": [VERIFICATION_TIMES[-1]]},
+        }
         if name == "segmented":
             da["assimilation_events"] = [{"date": "2022-10-02", "variable": "station_hs"}]
             # ESS >= 1 for any normalized distribution, so the PF keeps every member.
@@ -147,6 +150,22 @@ def _check_outputs(segmented: Path, continuous: Path) -> None:
             has_member_disagreement |= bool((probability == 0.5).any())
     assert seen_times == [pd.Timestamp(t) for t in VERIFICATION_TIMES]
     assert has_member_disagreement
-    for project in (segmented, continuous):
+    for project, step, basis in ((segmented, second, "domain_window_entry"), (continuous, season, "uniform_no_assimilation")):
+        path, = (project / "results/verification/wet_snow_probability").glob("*.nc")
+        weights = pd.read_csv(step / "assim/prior_weights.csv").set_index("member_id").weight
+        with xr.open_dataset(path) as output:
+            assert output.weight_basis == basis and output.classification_threshold_percent == 0.4
+            assert json.loads(output.observation_times_utc) == [pd.Timestamp(VERIFICATION_TIMES[-1]).isoformat()]
+            model_time = pd.Timestamp(output.model_time)
+            expected = np.zeros(eligible.shape)
+            for name in MEMBERS:
+                with xr.open_dataset(step / "ensembles/prior" / name / "results/output_grids.nc") as source:
+                    hs, lwc = source.snowdepth_instantaneous, source.liquid_water_content_instantaneous
+                    depth = hs.sel({hs.dims[0]: model_time})
+                    water = lwc.sel({lwc.dims[0]: model_time}).sum("snow_layer", skipna=False).fillna(0)
+                    wet = (depth > 0.005) & (water >= 1000 * depth * 0.004)
+                    expected += weights.loc[name] * wet.values
+            np.testing.assert_array_equal(np.isfinite(output.wet_snow_probability[0]), eligible)
+            np.testing.assert_allclose(output.wet_snow_probability.values[0, eligible], expected[eligible])
         for suffix in ("project_perf_metrics.csv", "project_perf.png"):
             assert (project / "results/plots/perf" / suffix).stat().st_size > 0

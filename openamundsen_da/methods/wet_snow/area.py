@@ -384,44 +384,33 @@ def _project_observation_masks_to_setup_grid(
         landcover_cfg=landcover_cfg,
     )
     with rasterio.open(str(source_path)) as src:
-        data = src.read(band_index).astype(float)
-        mask = ~np.isfinite(data)
-        if src.nodata is not None:
-            mask |= data == src.nodata
-        arr = np.ma.array(data, mask=mask, copy=False)
-        valid_src, wet_src = _compute_valid_and_wet_masks(
-            arr,
-            wet_values=wet_values,
-            valid_values=valid_values,
-            exclude_values=exclude_values,
+        return project_wet_snow_classes(
+            src, band_index, spec, eligible_mask, wet_values=wet_values,
+            valid_values=valid_values, exclude_values=exclude_values,
         )
-        dst_valid = np.zeros(eligible_mask.shape, dtype=np.uint8)
-        dst_wet = np.zeros(eligible_mask.shape, dtype=np.uint8)
-        reproject(
-            source=valid_src.astype(np.uint8),
-            destination=dst_valid,
-            src_transform=src.transform,
-            src_crs=src.crs,
-            dst_transform=spec.transform,
-            dst_crs=spec.crs,
-            resampling=Resampling.nearest,
-            src_nodata=0,
-            dst_nodata=0,
-        )
-        reproject(
-            source=wet_src.astype(np.uint8),
-            destination=dst_wet,
-            src_transform=src.transform,
-            src_crs=src.crs,
-            dst_transform=spec.transform,
-            dst_crs=spec.crs,
-            resampling=Resampling.nearest,
-            src_nodata=0,
-            dst_nodata=0,
-        )
-    valid_mask = dst_valid.astype(bool) & eligible_mask
-    wet_mask = dst_wet.astype(bool) & valid_mask
-    return valid_mask, wet_mask
+
+
+def project_wet_snow_classes(
+    src: rasterio.DatasetReader, band: int, spec: SetupGridSpec, eligible: np.ndarray,
+    *, wet_values: Sequence[int], valid_values: Sequence[int] | None, exclude_values: Sequence[int] | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sample the source wet/nonwet category at each eligible model-cell center."""
+    values = src.read(band, masked=True)
+    if src.nodata is not None:
+        values = np.ma.masked_equal(values, src.nodata, copy=False)
+    valid, wet = _compute_valid_and_wet_masks(
+        values, wet_values=wet_values,
+        valid_values=valid_values, exclude_values=exclude_values,
+    )
+    nodata = 255
+    source = np.where(valid, wet, nodata).astype("uint8")
+    target = np.full(eligible.shape, nodata, dtype="uint8")
+    reproject(
+        source=source, destination=target, src_transform=src.transform, src_crs=src.crs,
+        dst_transform=spec.transform, dst_crs=spec.crs, resampling=Resampling.nearest,
+        src_nodata=nodata, dst_nodata=nodata,
+    )
+    return eligible & (target != nodata), eligible & (target == 1)
 
 
 def _model_grid_support_coverage(valid_mask: np.ndarray, eligible_mask: np.ndarray) -> float:

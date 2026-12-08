@@ -418,7 +418,7 @@ Notes:
 
 ### Snow-presence probabilities at verification times
 
-A particle filter project can retain a probability grid at a verification
+A project can retain a snow-presence probability grid at a verification
 time even when it assimilates no optical observation that day. For example,
 these are three Sentinel-2 acquisitions reserved for evaluation in Rofental:
 
@@ -439,14 +439,28 @@ timestep share a grid. Omitting the option disables this output.
 
 The probability in each cell is the sum of the weights of members whose
 instantaneous snow depth exceeds the project's SCF depth threshold. The
-weights are those entering the propagation window containing the model time.
-The semi-distributed filter uses the weights of the cell's terrain unit.
+particle filter uses the weights entering the propagation window containing
+the model time. The particle batch smoother uses the final weights of the
+smoothing window to reconstruct that date. The ensemble open loop assigns
+equal weight to each member. For semi-distributed assimilation, the cell
+uses the weights of its terrain unit.
 The output uses model-eligible cells. Apply the satellite's valid footprint
 when scoring the saved field. Verification times do not schedule DA updates.
 
 The NetCDF files under `results/verification/snow_presence_probability/`
 are retained in full and compact runs. The acquisition and model times allow
 the same grid to be paired with different classifications of an optical scene.
+
+### Wet-snow probabilities at verification times
+
+Set `data_assimilation.output.verification.wet_snow_probability.times` to the
+UTC acquisition times of the reserved radar scenes. This list is independent
+of the optical verification times. Each member classifies wet snow using the
+project’s wet-snow operator. Each output cell contains the sum of the weights
+of members classified as wet. As for snow presence, the PF uses window-entry
+weights, the PBS uses final smoothing-window weights and the ensemble open
+loop uses uniform weights. Outputs are stored under
+`results/verification/wet_snow_probability/`.
 
 ### Open-loop ensemble
 

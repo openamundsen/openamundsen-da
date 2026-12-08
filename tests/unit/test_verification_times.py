@@ -94,11 +94,12 @@ def test_canonical_project_path_and_time_inventory_are_stable(tmp_path: Path):
     )
 
 
-def test_pbs_rejects_enabled_output_and_allows_omission():
+def test_pbs_matches_enabled_output_and_allows_omission():
     cfg = project("2021-05-31T10:00:00Z")
     cfg["data_assimilation"]["method"] = "particle_batch_smoother"
-    with pytest.raises(ValueError, match="PBS"):
-        matched_verification_times(cfg, SETUP)
+    assert matched_verification_times(cfg, SETUP) == {
+        datetime(2021, 5, 31, 12): (datetime(2021, 5, 31, 10, tzinfo=timezone.utc),),
+    }
     cfg["data_assimilation"]["output"] = {}
     assert matched_verification_times(cfg, {}) == {}
 
@@ -156,3 +157,30 @@ def test_propagation_captures_requested_grid_when_a_completed_member_is_reused(t
     with pytest.raises(Captured):
         pipeline._run_project_impl(run, run_start=datetime(2021, 5, 1))
     assert calls == [("propagate", final), ("capture", final)]
+
+
+def test_wet_schedule_and_consumers_are_independent_from_optical(tmp_path):
+    import yaml
+    from openamundsen_da.util.verification_times import project_verification_windows
+
+    folder = tmp_path / "alpine/projects/winter"
+    folder.mkdir(parents=True)
+    setup = dict(SETUP)
+    variables = [*SETUP["output_data"]["grids"]["variables"],
+                 {"name": "liquid_water_content_instantaneous", "var": "snow.liquid_water_content"}]
+    setup["output_data"] = {"grids": {"format": "netcdf", "variables": variables}}
+    cfg = project("2021-05-31T10:15Z")
+    cfg["data_assimilation"]["output"]["verification"]["wet_snow_probability"] = {"times": ["2021-06-02T10:16Z"]}
+    (folder / "winter.yml").write_text(yaml.safe_dump(cfg))
+    (folder.parent.parent / "alpine.yml").write_text(yaml.safe_dump(setup))
+    assert verification_consumers(folder) == (
+        folder / "results/verification/snow_presence_probability/20210531T120000.nc",
+        folder / "results/verification/wet_snow_probability/20210602T120000.nc",
+    )
+    owner = step(folder, "step_00_init", "2021-05-01 00:00", "2021-06-30 21:00")
+    config = SimpleNamespace(project=cfg, setup=setup)
+    grouped = project_verification_windows(config, [owner])
+    assert list(grouped[owner]["wet_snow_probability"]) == [datetime(2021, 6, 2, 12)]
+    variables[1]["freq"] = "D"
+    with pytest.raises(ValueError, match="liquid_water_content_instantaneous.*outside its output schedule"):
+        project_verification_windows(config, [owner])

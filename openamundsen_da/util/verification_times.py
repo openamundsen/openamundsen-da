@@ -1,4 +1,4 @@
-"""Resolve requested optical verification instants against the project model clock."""
+"""Resolve requested verification instants against the project model clock."""
 
 from __future__ import annotations
 
@@ -23,56 +23,58 @@ if TYPE_CHECKING:
     from openamundsen_da.configuration import ProjectConfiguration
 
 _PATH = "data_assimilation.output.verification"
-_FIELD = "snow_presence_probability"
+SNOW_PRESENCE = "snow_presence_probability"
+WET_SNOW = "wet_snow_probability"
+VERIFICATION_FIELDS = (SNOW_PRESENCE, WET_SNOW)
 
 
-def requested_verification_times(project: dict) -> tuple[datetime, ...]:
+def requested_verification_times(project: dict, *, field: str = SNOW_PRESENCE) -> tuple[datetime, ...]:
     """Parse distinct UTC acquisition instants. An omitted or empty request disables capture."""
     da = project.get("data_assimilation") or {}
     output = da.get("output") or {}
     if "verification" not in output:
         return ()
     verification = require_mapping(output["verification"], path=_PATH)
-    if unknown := set(verification) - {_FIELD}:
+    if unknown := set(verification) - set(VERIFICATION_FIELDS):
         raise ValueError(f"Unknown settings in {_PATH}: {sorted(map(str, unknown))}")
-    if _FIELD not in verification:
+    if field not in VERIFICATION_FIELDS:
+        raise ValueError(f"Unknown verification field: {field!r}")
+    if field not in verification:
         return ()
-    settings = require_mapping(verification[_FIELD], path=f"{_PATH}.{_FIELD}")
+    settings = require_mapping(verification[field], path=f"{_PATH}.{field}")
     if unknown := set(settings) - {"times"}:
-        raise ValueError(f"Unknown settings in {_PATH}.{_FIELD}: {sorted(map(str, unknown))}")
+        raise ValueError(f"Unknown settings in {_PATH}.{field}: {sorted(map(str, unknown))}")
     rows = settings.get("times")
     if not isinstance(rows, list):
-        raise ValueError(f"{_PATH}.{_FIELD}.times must be a list of timezone-aware acquisition timestamps")
-    if rows and da.get("method") == "particle_batch_smoother":
-        raise ValueError("Snow-presence verification requires propagating PF members and does not support PBS")
+        raise ValueError(f"{_PATH}.{field}.times must be a list of timezone-aware acquisition timestamps")
     times = []
     for raw in rows:
         # The model clock and persisted acquisition identity use Python datetime precision.
         try:
             stamp = pd.Timestamp(str(raw))
         except (ValueError, TypeError) as exc:
-            raise ValueError(f"{_PATH}.{_FIELD}.times contains an invalid timestamp: {raw!r}") from exc
+            raise ValueError(f"{_PATH}.{field}.times contains an invalid timestamp: {raw!r}") from exc
         if stamp.nanosecond:
             raise ValueError(f"Verification timestamps must be representable to microsecond precision: {raw!r}")
-        times.append(parse_utc_timestamp(raw, field=f"{_PATH}.{_FIELD}.times"))
+        times.append(parse_utc_timestamp(raw, field=f"{_PATH}.{field}.times"))
     if len(set(times)) != len(times):
-        raise ValueError(f"Duplicate acquisition instant in {_PATH}.{_FIELD}.times")
+        raise ValueError(f"Duplicate acquisition instant in {_PATH}.{field}.times")
     return tuple(sorted(times))
 
 
-def matched_verification_times(project: dict, setup: dict) -> dict[datetime, tuple[datetime, ...]]:
+def matched_verification_times(project: dict, setup: dict, *, field: str = SNOW_PRESENCE) -> dict[datetime, tuple[datetime, ...]]:
     """Group configured UTC acquisitions by their unique nearest in-project model timestep."""
-    requested = requested_verification_times(project)
+    requested = requested_verification_times(project, field=field)
     if not requested:
         return {}
     if "timezone" not in setup:
-        raise ValueError("Snow-presence verification requires setup.timezone")
+        raise ValueError("Verification requires setup.timezone")
     zone = model_timezone(setup["timezone"])
     timestep = parse_model_timestep(setup.get("timestep"))
     start = pd.Timestamp(project.get("start_date"))
     end = pd.Timestamp(project.get("end_date"))
     if pd.isna(start) or pd.isna(end) or start.tz is not None or end.tz is not None or end < start:
-        raise ValueError("Snow-presence verification requires ordered local project start_date and end_date")
+        raise ValueError("Verification requires ordered local project start_date and end_date")
     timeline = pd.date_range(start, end, freq=timestep)
     matches = defaultdict(list)
     for acquired in requested:
@@ -91,14 +93,14 @@ def matched_verification_times(project: dict, setup: dict) -> dict[datetime, tup
 
 
 def verification_windows(
-    config: ProjectConfiguration, steps: list[Path],
+    config: ProjectConfiguration, steps: list[Path], *, field: str = SNOW_PRESENCE,
 ) -> dict[Path, dict[datetime, tuple[datetime, ...]]]:
     """Require one actual propagation window with instantaneous depth output for every grid."""
-    if not requested_verification_times(config.project):
+    if not requested_verification_times(config.project, field=field):
         return {}
     setup = config.setup
-    requests = matched_verification_times(config.project, setup)
-    from openamundsen_da.util.validation import validate_depth_output_time
+    requests = matched_verification_times(config.project, setup, field=field)
+    from openamundsen_da.util.validation import validate_instantaneous_output_time
 
     windows = [(step, read_step_config(step)) for step in steps]
     by_step = defaultdict(dict)
@@ -114,11 +116,24 @@ def verification_windows(
             "timestep" in cfg and parse_model_timestep(cfg["timestep"]) != parse_model_timestep(setup["timestep"])
         ):
             raise ValueError(f"Verification step clock differs from the project clock in {step}")
-        validate_depth_output_time(
-            setup, cfg, pd.Timestamp(cfg["start_date"]).to_pydatetime(), stamp, purpose="Snow-presence verification",
-        )
+        start = pd.Timestamp(cfg["start_date"]).to_pydatetime()
+        validate_instantaneous_output_time(setup, cfg, start, stamp, purpose=field)
+        if field == WET_SNOW:
+            validate_instantaneous_output_time(
+                setup, cfg, start, stamp, purpose=field,
+                name="liquid_water_content_instantaneous", variable="snow.liquid_water_content",
+            )
         by_step[step][stamp] = acquisitions
     return dict(by_step)
+
+
+def project_verification_windows(config: ProjectConfiguration, steps: list[Path]) -> dict:
+    """Group each requested field and its acquisition times by propagation window."""
+    grouped = defaultdict(dict)
+    for field in VERIFICATION_FIELDS:
+        for step, matches in verification_windows(config, steps, field=field).items():
+            grouped[step][field] = matches
+    return dict(grouped)
 
 
 def verification_consumers(project_dir: Path) -> tuple[Path, ...]:
@@ -130,9 +145,12 @@ def verification_consumers(project_dir: Path) -> tuple[Path, ...]:
         # Legacy/incomplete layouts without a canonical project file have no configured output.
         return ()
     project = read_yaml_mapping(project_yaml, error_cls=ValueError)
-    if not requested_verification_times(project):
+    if not any(requested_verification_times(project, field=field) for field in VERIFICATION_FIELDS):
         return ()
     from openamundsen_da.benchmark.verification_probability import verification_probability_path
 
     setup = read_yaml_mapping(find_setup_yaml(project_dir.parent.parent), error_cls=ValueError)
-    return tuple(verification_probability_path(project_dir, stamp) for stamp in matched_verification_times(project, setup))
+    return tuple(
+        verification_probability_path(project_dir, stamp, field=field)
+        for field in VERIFICATION_FIELDS for stamp in matched_verification_times(project, setup, field=field)
+    )

@@ -11,7 +11,7 @@ import pandas as pd
 import rasterio
 from rasterio.warp import transform as transform_coordinates
 
-from openamundsen_da.util.station_transfer_config import station_transfer_depth_output, validate_protected_station_count
+from openamundsen_da.util.station_transfer_config import validate_protected_station_count
 from openamundsen_da.observer.fraction_obs import build_obs_candidate_paths, resolve_obs_product_tag
 from openamundsen_da.util.station_da import (
     StationAssimilationConfig,
@@ -168,13 +168,22 @@ def _read_station_value_series(csv_path: Path, value_column: str) -> pd.Series:
 def validate_depth_output_time(
     setup_cfg: dict, step_cfg: dict, step_start: datetime, event_time: datetime, *, purpose: str = "Station transfer",
 ) -> None:
+    """Check that instantaneous snow depth is written at the requested time."""
+    validate_instantaneous_output_time(setup_cfg, step_cfg, step_start, event_time, purpose=purpose)
+
+
+def validate_instantaneous_output_time(
+    setup_cfg: dict, step_cfg: dict, step_start: datetime, event_time: datetime, *, purpose: str,
+    name: str = "snowdepth_instantaneous", variable: str = "snow.depth",
+) -> None:
     """Check that the configured grid is written on this step's exact model timestamp."""
+    from openamundsen_da.util.station_transfer_config import instantaneous_grid_output
     from openamundsen.conf import _parse_end_date
     from openamundsen_da.core.config import merge_configs
 
     model_cfg = merge_configs(setup_cfg, {}, step_cfg)
     grids = (model_cfg.get("output_data") or {}).get("grids") or {}
-    field = station_transfer_depth_output(grids, purpose=purpose)
+    field = instantaneous_grid_output(grids, name=name, variable=variable, purpose=purpose)
     if grids.get("format") == "geotiff" and (event_time.second or event_time.microsecond):
         raise ValueError(f"GeoTIFF model grids cannot resolve a subminute event at {event_time} ({purpose})")
     timestep = parse_model_timestep(model_cfg["timestep"])
@@ -192,7 +201,7 @@ def validate_depth_output_time(
     else:
         return
     if event_time not in outputs:
-        raise ValueError(f"{purpose} requires snowdepth_instantaneous at {event_time}, outside its output schedule")
+        raise ValueError(f"{purpose} requires {name} at {event_time}, outside its output schedule")
 
 
 def _validate_station_event_time_support(

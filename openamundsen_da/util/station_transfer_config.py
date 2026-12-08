@@ -110,14 +110,19 @@ def validate_protected_station_count(
 
 def station_transfer_depth_output(grids: dict, *, purpose: str = "Station snow-depth transfer") -> dict:
     """Return the unique instantaneous snow-depth source from the model output configuration."""
+    return instantaneous_grid_output(grids, name="snowdepth_instantaneous", variable="snow.depth", purpose=purpose)
+
+
+def instantaneous_grid_output(grids: dict, *, name: str, variable: str, purpose: str) -> dict:
+    """Return one unaggregated output matching both the requested name and model variable."""
     matches = [
         field
         for field in grids.get("variables") or []
-        if isinstance(field, dict) and field.get("name") == "snowdepth_instantaneous"
+        if isinstance(field, dict) and field.get("name") == name
     ]
-    if len(matches) != 1 or matches[0].get("var") != "snow.depth" or matches[0].get("agg") is not None:
+    if len(matches) != 1 or matches[0].get("var") != variable or matches[0].get("agg") is not None:
         raise ValueError(
             f"{purpose} requires exactly one output_data.grids.variables entry with "
-            "var: snow.depth, name: snowdepth_instantaneous and no aggregation."
+            f"var: {variable}, name: {name} and no aggregation."
         )
     return matches[0]

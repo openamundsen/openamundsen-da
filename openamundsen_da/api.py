@@ -351,7 +351,7 @@ def _required_run_outputs(config: ProjectConfiguration) -> tuple[Path | None, Pa
         if da.get("method") == "ensemble_open_loop":
             step, = list_steps_sorted(config.project_dir)
             required.extend(prior_weight_paths(step))
-        required.extend(verification_consumers(config.project_dir))
+    required.extend(verification_consumers(config.project_dir))
     missing = [path for path in required if not path.is_file()]
     if missing:
         raise ProjectRunError("Required run output(s) missing: " + ", ".join(str(path) for path in missing))

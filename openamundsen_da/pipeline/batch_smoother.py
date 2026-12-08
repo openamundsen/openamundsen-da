@@ -18,7 +18,7 @@ from openamundsen_da.io.paths import (
     read_step_config, state_pointer_path,
 )
 from openamundsen_da.manifests import write_manifest_atomic
-from openamundsen_da.methods.pbs.windows import window_steps_for_events
+from openamundsen_da.methods.pbs.windows import window_root, window_steps_for_events
 from openamundsen_da.results import RenderResult, WorkflowStatus
 from openamundsen_da.terrain_units import read_terrain_unit_grid
 from openamundsen_da.util.da_events import load_assimilation_events
@@ -27,6 +27,7 @@ from openamundsen_da.util.parallel import pick_max_workers
 from openamundsen_da.util.roi_grid import ensure_setup_roi_grid
 from openamundsen_da.util.storage_admission import accounting_summary_from_paths
 from openamundsen_da.util.validation import validate_assimilation_requirements
+from openamundsen_da.util.verification_times import project_verification_windows
 
 
 def _link_previous_members(previous, current, members, filename):
@@ -37,10 +38,6 @@ def _link_previous_members(previous, current, members, filename):
             raise FileNotFoundError(f"Missing same-member PBS checkpoint: {checkpoint}")
         pointer = state_pointer_path(member)
         write_manifest_atomic(pointer, {"path": os.path.relpath(checkpoint, pointer.parent)})
-
-
-def window_root(project_dir: Path) -> Path:
-    return project_dir / "results" / "pbs"
 
 
 def render_batch_project(project_dir: Path, *, regenerate: bool = True) -> RenderResult:
@@ -58,7 +55,7 @@ def render_batch_project(project_dir: Path, *, regenerate: bool = True) -> Rende
     return RenderResult(project_dir, WorkflowStatus.COMPLETED, tuple(plots), (), tuple(reports))
 
 
-def _publish_window(cfg, step, evidence, members, units):
+def _publish_window(cfg, step, evidence, members, units, verification):
     """Write all products from one set of window weights before finalizing the run."""
     from openamundsen_da.methods.pbs.evidence import analyze_batch
     from openamundsen_da.methods.pbs.summaries import write_window_summaries
@@ -81,9 +78,18 @@ def _publish_window(cfg, step, evidence, members, units):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 path.replace(target)
 
+    outputs = [path for path in destination.rglob("*") if path.is_file()]
+    if verification:
+        from openamundsen_da.benchmark.verification_probability import write_verification_probability
+
+        for field, matches in verification.items():
+            for model_time, observation_times in matches.items():
+                outputs.append(write_verification_probability(
+                    cfg.setup_dir, cfg.project_dir, step, model_time, observation_times, field=field,
+                ))
     return accounting_summary_from_paths(
         completed_step=step.name, root=cfg.project_dir,
-        paths=(path for path in destination.rglob("*") if path.is_file()), source="pbs_window",
+        paths=outputs, source="pbs_window",
     )
 
 
@@ -102,6 +108,7 @@ def run_batch_project(cfg, config):
     steps = list_steps_sorted(project)
     events = load_assimilation_events(project)
     assigned = window_steps_for_events(steps, events)
+    verification = project_verification_windows(config, steps)
     project_clock_time = datetime.fromisoformat(str(config.project["start_date"])).time()
     validate_assimilation_requirements(cfg.setup_dir, project, steps, events)
     _setup_logger(project, cfg.log_level)
@@ -151,7 +158,7 @@ def run_batch_project(cfg, config):
             )
             evidence.append(dated_evidence(event, rows))
 
-        summary = summary.merged(_publish_window(cfg, step, evidence, members, units))
+        summary = summary.merged(_publish_window(cfg, step, evidence, members, units, verification.get(step, {})))
         # Admission requests must replay the original payload, even when the
         # model reuses a member and reports fewer bytes written on this attempt.
         summary = _saved_storage_summary(step, summary, cfg.overwrite, "pbs_storage_accounting.json")

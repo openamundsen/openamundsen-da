@@ -19,6 +19,7 @@ from ruamel.yaml.error import YAMLError
 from openamundsen_da.exceptions import LowDiskEmergencyError, LowDiskPauseError
 from openamundsen_da.planner.validation import project_event_rows
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.io.model_grids import configured_snow_layer_count
 from openamundsen_da.io.paths import (
     default_results_dir,
     find_project_yaml,
@@ -645,11 +646,7 @@ def _grid_layer_count(variable: dict, setup_cfg: dict) -> int:
     if var_name in {"snow.swe", "snow.depth"}:
         return 1
     if var_name.startswith("snow."):
-        snow_cfg = setup_cfg.get("snow") or {}
-        if str(snow_cfg.get("model") or "multilayer").lower() == "cryolayers":
-            return 4
-        thickness = list(snow_cfg.get("min_thickness") or [0.1, 0.2, 0.4])
-        return max(1, len(thickness))
+        return configured_snow_layer_count(setup_cfg)
     if var_name.startswith("soil."):
         thickness = list(((setup_cfg.get("soil") or {}).get("thickness")) or [0.1, 0.2, 0.4, 0.8])
         return max(1, len(thickness))

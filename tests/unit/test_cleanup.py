@@ -148,13 +148,14 @@ def test_missing_optical_update_blocks_runtime_cleanup(tmp_path: Path) -> None:
         cleanup_mod.runtime_retained_consumers(project)
 
 
-def test_withheld_probability_required_before_compact_cleanup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("field", ["snow_presence_probability", "wet_snow_probability"])
+def test_withheld_probability_required_before_compact_cleanup(tmp_path: Path, field: str) -> None:
     project = tmp_path / "setup/projects/project_2022_2023"
     _write_project_yaml(project, retention="compact")
     (project.parent.parent / "rofental.yml").write_text("timestep: 3h\ntimezone: 1\n")
     config = project / "project_2022_2023.yml"
     config.write_text(config.read_text() + (
-        "    verification:\n      snow_presence_probability:\n"
+        f"    verification:\n      {field}:\n"
         "        times: ['2022-10-01T10:11:00Z']\n"
     ))
     for name in ("grids/da_output_grids.nc", "points/ensemble_points.nc", "forcing/ensemble_forcing.nc"):
@@ -162,7 +163,7 @@ def test_withheld_probability_required_before_compact_cleanup(tmp_path: Path) ->
         retained.parent.mkdir(parents=True)
         retained.touch()
     _write_render_completion(project)
-    with pytest.raises(RuntimeError, match="snow_presence_probability"):
+    with pytest.raises(RuntimeError, match=field):
         cleanup_mod.runtime_retained_consumers(project)
     path, = cleanup_mod.verification_consumers(project)
     path.parent.mkdir(parents=True)
