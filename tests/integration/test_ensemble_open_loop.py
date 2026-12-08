@@ -23,7 +23,7 @@ MEMBERS = ("member_001", "member_002")
 VERIFICATION_TIMES = ("2022-10-01T11:00:00Z", "2022-10-03T10:17:49.024Z")
 
 
-def _make_projects(root: Path, precipitation_strength: float) -> tuple[Path, Path]:
+def _make_projects(root: Path, forcing_mode: str) -> tuple[Path, Path]:
     """Make an ES2 pair with identical forcing, a three-hour clock and one PF update."""
     setup = root / "rofental"
     shutil.copytree(EXAMPLE, setup, ignore=shutil.ignore_patterns("planner", "projects"))
@@ -41,13 +41,19 @@ def _make_projects(root: Path, precipitation_strength: float) -> tuple[Path, Pat
         da = config["data_assimilation"]
         da["prior_forcing"]["ensemble_size"] = len(MEMBERS)
         da.pop("rejuvenation")
-        da["random_walk"] = {
-            "interval": "6h",
-            "air_temperature": {"std_24h": 0},
-            "dew_point": {"std_24h": 0},
-            "precipitation": {"std_24h": precipitation_strength, "centering": "mean"},
-            "shortwave": {"std_24h": 0},
-        }
+        if forcing_mode == "stationary":
+            da["forcing_persistence"] = {
+                "air_temperature": {"decorrelation_hours": 48},
+                "precipitation": {"decorrelation_hours": 24},
+            }
+        else:
+            da["random_walk"] = {
+                "interval": "6h",
+                "air_temperature": {"std_24h": 0},
+                "dew_point": {"std_24h": 0},
+                "precipitation": {"std_24h": 0.1 if forcing_mode == "walk" else 0, "centering": "mean"},
+                "shortwave": {"std_24h": 0},
+            }
         da["output"]["verification"] = {"snow_presence_probability": {"times": list(VERIFICATION_TIMES)}}
         if name == "segmented":
             da["assimilation_events"] = [{"date": "2022-10-02", "variable": "station_hs"}]
@@ -75,9 +81,9 @@ def _execute(project: Path) -> None:
             )
 
 
-@pytest.mark.parametrize("precipitation_strength", [0.0, 0.1], ids=["fixed", "walk"])
-def test_continuous_reference_matches_identity_ancestry(tmp_path, precipitation_strength):
-    segmented, continuous = _make_projects(tmp_path, precipitation_strength)
+@pytest.mark.parametrize("forcing_mode", ["fixed", "walk", "stationary"])
+def test_continuous_reference_matches_identity_ancestry(tmp_path, forcing_mode):
+    segmented, continuous = _make_projects(tmp_path, forcing_mode)
     _execute(segmented)
     _execute(continuous)
     _check_outputs(segmented, continuous)

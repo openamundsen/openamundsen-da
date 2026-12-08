@@ -138,9 +138,9 @@ def test_window_union_covers_owner_pixels_outside_geometry_window() -> None:
 
 
 @pytest.mark.parametrize("clip_mode", ["window", "roi-symlink"])
-@pytest.mark.parametrize("enable_walk", [True, False])
+@pytest.mark.parametrize("forcing_mode", [None, "random_walk", "forcing_persistence"])
 def test_leaf_terrain_units_use_parent_slope_and_independent_ids(
-    tmp_path: Path, clip_mode: str, enable_walk: bool,
+    tmp_path: Path, clip_mode: str, forcing_mode: str | None,
 ) -> None:
     setup = tmp_path / "setup"
     project = setup / "projects" / "project_2022_2023"
@@ -154,16 +154,18 @@ def test_leaf_terrain_units_use_parent_slope_and_independent_ids(
         "data_assimilation: {}",
         "data_assimilation:\n  terrain_units: {elevation_band_m: 200, aspect_sectors: 4, slope_classes: true}",
     ))
-    if enable_walk:
-        walk = {
+    if forcing_mode:
+        forcing = {
             "interval": "model",
             "air_temperature": {"std_24h": 0.1},
             "dew_point": {"std_24h": 0},
             "precipitation": {"std_24h": 0},
             "shortwave": {"std_24h": 0},
         }
+        if forcing_mode == "forcing_persistence":
+            forcing = {"precipitation": {"decorrelation_hours": 24}}
         parent = yaml.safe_load(project_yaml.read_text())
-        parent["data_assimilation"]["random_walk"] = walk
+        parent["data_assimilation"][forcing_mode] = forcing
         project_yaml.write_text(yaml.safe_dump(parent))
     dem = setup / "grids" / "dem_demo_100.asc"
     _write_dem(dem)
@@ -177,9 +179,9 @@ def test_leaf_terrain_units_use_parent_slope_and_independent_ids(
     for sid, lower in [("west", 0), ("east", 200)]:
         leaf = manifest.subdomains[sid]
         leaf_da = yaml.safe_load(leaf.project_yaml.read_text())["data_assimilation"]
-        if enable_walk:
+        if forcing_mode:
             assert leaf_da["forcing_region_id"] == sid
-            assert leaf_da["random_walk"] == walk
+            assert leaf_da[forcing_mode] == forcing
         else:
             assert "forcing_region_id" not in leaf_da
         folder = leaf.project_dir / "results" / "terrain_units"

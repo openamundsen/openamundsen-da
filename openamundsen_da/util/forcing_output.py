@@ -9,6 +9,7 @@ import netCDF4
 import numpy as np
 import pandas as pd
 
+from openamundsen_da.core.forcing_persistence import uses_evolving_forcing
 from openamundsen_da.io.paths import (
     find_project_yaml,
     meteo_dir_for_member,
@@ -40,8 +41,7 @@ def uses_model_side_forcing(project_dir: Path) -> bool:
     except FileNotFoundError:
         return False
     da = read_yaml_mapping(path).get("data_assimilation", {})
-    return ("random_walk" in da or da.get("spatial_mode") == "semi_distributed"
-            or da.get("method") == "particle_batch_smoother")
+    return da.get("spatial_mode") == "semi_distributed" or uses_evolving_forcing(da)
 
 
 def _read_forcing_csv(path: Path) -> tuple[pd.DatetimeIndex, pd.DataFrame]:

@@ -4,6 +4,7 @@ import argparse
 import re
 from collections import Counter
 from dataclasses import dataclass
+from math import isinf
 from pathlib import Path
 from textwrap import wrap
 from typing import Any, Callable, Iterable, TypeVar
@@ -16,6 +17,8 @@ from matplotlib.figure import Figure
 from loguru import logger
 from PIL import Image
 
+from openamundsen_da.core.forcing_persistence import validate_forcing_persistence
+from openamundsen_da.core.random_walk import VARIABLES
 from openamundsen_da.io.paths import (
     find_project_yaml,
     find_setup_yaml,
@@ -430,6 +433,13 @@ def collect_project_report_summary(project_dir: Path) -> ProjectReportSummary:
     if "random_walk" in da_cfg:
         interval = da_cfg["random_walk"]["interval"]
         forcing_transition = f"Forcing at restart: inherited random walk (interval: {interval})"
+    elif "forcing_persistence" in da_cfg:
+        hours = validate_forcing_persistence(da_cfg)
+        settings = ", ".join(
+            f"{variable.replace('_', ' ')} {'fixed' if isinf(duration) else f'AR(1) {duration:g} h'}"
+            for variable, duration in zip(VARIABLES, hours, strict=True)
+        )
+        forcing_transition = f"Forcing at restart: inherited corrections ({settings})"
     elif spatial_mode == "semi_distributed":
         forcing_transition = "Forcing at restart: inherit the selected parent's corrections per terrain unit"
     else:

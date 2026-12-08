@@ -35,6 +35,7 @@ from openamundsen_da.io.paths import (
 )
 from openamundsen_da.util.loguru_utils import configure_cli_logger
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.forcing_persistence import uses_evolving_forcing
 from openamundsen_da.util.ts import (
     apply_window,
     resample_and_smooth,
@@ -187,12 +188,12 @@ def cli_main(argv: Iterable[str] | None = None, *, configure_logger: bool = True
     else:
         da = _read_yaml_file(project_yaml).get("data_assimilation", {})
     terrain = da.get("spatial_mode") == "semi_distributed"
-    walk = "random_walk" in da or da.get("method") == "particle_batch_smoother"
-    if terrain or walk:
+    evolving = uses_evolving_forcing(da)
+    if terrain or evolving:
         from openamundsen_da.methods.viz.plots.terrain_diagnostics import plot_terrain_forcing
 
         plot_terrain_forcing(args.step_dir, args.output_dir or forcing_plot_dir(args.step_dir),
-                            ensemble=args.ensemble, backend=args.backend, walk=walk, terrain=terrain)
+                            ensemble=args.ensemble, backend=args.backend, walk=evolving, terrain=terrain)
         return 0
     start = datetime.strptime(args.start_date, "%Y-%m-%d") if args.start_date else None
     end = datetime.strptime(args.end_date, "%Y-%m-%d") if args.end_date else None

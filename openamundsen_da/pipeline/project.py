@@ -31,6 +31,7 @@ from openamundsen_da.terrain_units import read_terrain_unit_grid
 from openamundsen_da.configuration import load_project_configuration
 from openamundsen_da.core.constants import LOGURU_FORMAT
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.forcing_persistence import pf_forcing_mode
 from openamundsen_da.core.launch import launch_members
 from openamundsen_da.core.prior_forcing import build_prior_ensemble
 from openamundsen_da.benchmark.pipeline import project_benchmark_enabled, run_project_benchmark
@@ -744,11 +745,13 @@ def _run_project_impl(cfg: OrchestratorConfig, *, run_start: datetime) -> Render
         raise RuntimeError(f"No prior members available for PF initialization in {steps[0]}")
     da = project_config.project["data_assimilation"]
     spatial = da.get("spatial_mode") == "semi_distributed"
-    accounting_filename = None
     if spatial:
         accounting_filename = "terrain_storage_accounting.json"
-    elif "random_walk" in da:
-        accounting_filename = "walk_storage_accounting.json"
+    else:
+        accounting_filename = {
+            "random_walk": "walk_storage_accounting.json",
+            "forcing_persistence": "forcing_persistence_storage_accounting.json",
+        }.get(pf_forcing_mode(da))
     unit_grid = read_terrain_unit_grid(cfg.project_dir) if spatial else None
     if not spatial or da.get("method") == "ensemble_open_loop":
         initial_weight_csv, initial_weight_manifest = prior_weight_paths(steps[0])

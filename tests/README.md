@@ -10,7 +10,10 @@ exercises the same method through the public project commands.
 To compare continuous and windowed propagation with the real model, run
 `python -m pytest -q tests/integration/test_ensemble_open_loop.py` in the
 framework environment. The short two-member Rofental runs exercise the public
-prepare/run commands with fixed and evolving forcing corrections.
+prepare/run commands with fixed corrections, a precipitation random walk and stationary AR(1) forcing.
+
+The stationary forcing tests compare PF window restarts with a continuous reference,
+check inheritance across terrain units and compare the PF and PBS forcing trajectories.
 
 ## Recommended Workflow
 

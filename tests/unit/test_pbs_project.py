@@ -32,13 +32,16 @@ def project(tmp_path):
     return project_dir
 
 
-def test_preparation_uses_project_or_recurring_water_year(project):
+@pytest.mark.parametrize("shared_settings", [False, True])
+def test_preparation_uses_project_or_recurring_water_year(project, shared_settings):
     setup = project.parent.parent
     load_project_configuration(project)
     assert len(plan_project_steps(setup, project)) == 1
     path = project / "batch.yml"
     cfg = yaml.safe_load(path.read_text())
     da = cfg["data_assimilation"]
+    if shared_settings:
+        da["forcing_persistence"] = da["particle_batch_smoother"].pop("forcing_persistence")
     da["particle_batch_smoother"]["water_year_start"] = {"month": 11, "day": 20}
     da["assimilation_events"] = []
     da.pop("output")

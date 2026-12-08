@@ -55,7 +55,7 @@ from openamundsen_da.core.constants import (
     LOGURU_FORMAT,
 )
 from openamundsen_da.terrain_units import read_terrain_unit_grid, terrain_unit_paths
-from openamundsen_da.core.forcing_persistence import validate_pbs_forcing
+from openamundsen_da.core.forcing_persistence import uses_evolving_forcing, validate_forcing_persistence
 from openamundsen_da.core.random_walk import regional_seed
 from openamundsen_da.core.terrain_forcing import FORCING_FILENAME, active_unit_ids, write_unit_forcing
 from openamundsen_da.util.stats import (
@@ -105,13 +105,13 @@ class PriorParams:
     sigma_rh: float
     sigma_sw: float
     semi_distributed: bool = False
-    random_walk: bool = False
+    evolving: bool = False
     region_id: str | None = None
     batch_smoother: bool = False
 
     @property
     def forcing_seed(self) -> int:
-        if self.random_walk or self.batch_smoother:
+        if self.evolving:
             return regional_seed(self.random_seed, self.region_id)
         return self.random_seed
 
@@ -132,8 +132,8 @@ def _read_prior_params(project_dir: Path) -> PriorParams:
     assimilation = cfg.get(DA_BLOCK) or {}
     da = assimilation.get(DA_PRIOR_BLOCK) or {}
     batch_smoother = assimilation.get("method") == "particle_batch_smoother"
-    if batch_smoother:
-        validate_pbs_forcing(assimilation)
+    if batch_smoother or "forcing_persistence" in assimilation:
+        validate_forcing_persistence(assimilation)
     _reject_removed_humidity_method_option(da, f"{DA_BLOCK}.{DA_PRIOR_BLOCK}")
     try:
         seed = int(da[DA_RANDOM_SEED])
@@ -148,7 +148,7 @@ def _read_prior_params(project_dir: Path) -> PriorParams:
             sigma_rh=float(da[DA_SIGMA_RH]),
             sigma_sw=float(da[DA_SIGMA_SW]),
             semi_distributed=(cfg[DA_BLOCK].get("spatial_mode") == "semi_distributed"),
-            random_walk="random_walk" in cfg[DA_BLOCK],
+            evolving=uses_evolving_forcing(assimilation),
             region_id=cfg[DA_BLOCK].get("forcing_region_id"),
             batch_smoother=batch_smoother,
         )
@@ -538,8 +538,7 @@ def build_prior_ensemble(
             source="prior_forcing_reconciliation",
         ), source="prior_forcing_reused").as_dict()
 
-    evolving = params.random_walk or params.batch_smoother
-    units = [1] if evolving else None
+    units = [1] if params.evolving else None
     if params.semi_distributed:
         units = active_unit_ids(read_terrain_unit_grid(project_dir))
     workers = pick_max_workers(max_workers, fallback=params.ensemble_size, limit=len(tasks))
@@ -559,7 +558,7 @@ def build_prior_ensemble(
                 random_seed=seed,
                 input_meteo_dir=src_dir,
                 units=units,
-                evolving=evolving,
+                evolving=params.evolving,
                 model_timestep=model_timestep,
             )
     else:
@@ -578,7 +577,7 @@ def build_prior_ensemble(
                     seed,
                     src_dir,
                     units,
-                    evolving,
+                    params.evolving,
                     model_timestep,
                 ): f"member_{i:03d}"
                 for i, member_root, delta_t, f_p, delta_rh, f_sw, src_dir in tasks

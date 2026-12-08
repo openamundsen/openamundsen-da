@@ -295,7 +295,7 @@ Notes:
 - `score_station_sigma_threshold` optionally excludes high-uncertainty station rows from non-sigma-aware benchmark metrics (`CRPSS`, `NER`) while leaving sigma-aware `zSkill` unchanged. The threshold is compared against the resolved station uncertainty percent from `obs/stations/stations_da_metadata.csv`.
 - For the sequential PF, `prior_forcing.random_seed` and `resampling.seed` are required non-negative
   seeds. The default forcing refresh also requires `rejuvenation.seed`. With
-  `random_walk`, the prior seed drives both initialization and temporal
+  `random_walk` or `forcing_persistence`, the prior seed drives both initialization and temporal
   innovations. The legacy `rejuvenation` block may be omitted. Random draws
   are reproducible across worker schedules and member orderings.
 - Each fractional observable used by `assimilation_events` requires its own
@@ -459,6 +459,8 @@ the assimilation schedule, resampling and rejuvenation settings. The standard
 
 To assess the cumulative effect of assimilation, match the project period,
 initial state, meteorological inputs, ensemble size, seed and forcing settings.
+For a PF with stationary AR(1) forcing, copy the same project-level
+`forcing_persistence` settings into the ensemble reference.
 Observation schedules can share this reference when the forcing law evolves
 on a clock independent of updates. A change to that law or to its settings
 requires a new reference. Compare the station-file hashes recorded in each
@@ -501,9 +503,9 @@ data_assimilation:
   particle_batch_smoother:
     water_year_start: {month: 10, day: 1}
     snow_at_boundary: carry
-    forcing_persistence:
-      air_temperature: fixed
-      precipitation: {decorrelation_hours: 24}
+  forcing_persistence:
+    air_temperature: fixed
+    precipitation: {decorrelation_hours: 24}
 ```
 
 By default one window spans the project. Set `water_year_start` to split a
@@ -559,6 +561,40 @@ units is unspecified, so the catchment figure shows a posterior mean.
 For a station update, `obs_source_times` in the step station diagnostics identifies
 the measurement timestamps used for interpolation.
 The `smoother_manifest_path` field of the run result points to the window index.
+
+### Stationary forcing perturbations
+
+Both the particle filter and particle batch smoother accept the same project setting:
+
+```yaml
+data_assimilation:
+  forcing_persistence:
+    air_temperature: {decorrelation_hours: 48}
+    precipitation: {decorrelation_hours: 24}
+```
+
+These timescales are examples. Each variable accepts a positive finite decorrelation
+time in hours or `fixed`. Omitted variables keep their initial or inherited correction.
+At each model timestep the correlation is exp(−Δt/τ). After one decorrelation time,
+about 37% of the previous departure from the mean remains in expectation.
+The stationary means and spreads come from `prior_forcing`, in kelvins for
+temperature offsets and in natural-log units for positive multipliers. This
+models temporal persistence of weather errors. Snow depth and SWE evolve
+according to the snow model. Comparable snow PF applications estimated
+persistence from forcing residuals or evaluated it using open-loop spread and
+skill. [Magnusson et al., Eqs. 12–13](https://doi.org/10.1002/2016WR019092)
+and [Cluzet et al., Sect. 2.2.2](https://doi.org/10.5194/tc-16-1281-2022).
+
+At PF resampling, children inherit their parent's terminal forcing and snow state
+per domain or terrain unit. From the next timestep each child receives its own
+innovations, shared across its terrain units. With identity ancestry the member
+continues on its existing trajectory. The PBS starts a fresh trajectory for each
+smoothing window. Projects choose one evolution law: `forcing_persistence` and
+`random_walk` are mutually exclusive. The previous PBS spelling,
+`particle_batch_smoother.forcing_persistence`, is also accepted. Checkpoints
+store physical multipliers. Using that same representation between model steps
+preserves exact PF restart continuity. Prior PBS results can differ at
+floating-point roundoff for multiplicative corrections.
 
 ### Forcing random walks
 

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from openamundsen_da.benchmark.pipeline import project_benchmark_enabled
 from openamundsen_da.configuration import ProjectConfiguration, load_project_configuration
+from openamundsen_da.core.forcing_persistence import uses_evolving_forcing
 from openamundsen_da.core.terrain_forcing import FORCING_FILENAME, walk_forcing_files
 from openamundsen_da.exceptions import (
     LowDiskSpaceError,
@@ -391,14 +392,14 @@ def _forcing_run_outputs(config: ProjectConfiguration) -> list[Path]:
     da = config.project["data_assimilation"]
     batch = da.get("method") == "particle_batch_smoother"
     local = da.get("spatial_mode") == "semi_distributed" and not batch
-    walking = "random_walk" in da or batch
-    if not local and not walking:
+    evolving = uses_evolving_forcing(da)
+    if not local and not evolving:
         return []
     steps = list_steps_sorted(config.project_dir)
     files = [path for step in steps[:-1] for path in terrain_analysis_paths(step)] if local else []
     if batch:
         files.extend(_pbs_member_manifests(config))
-    if walking:
+    if evolving:
         checkpoints = walk_forcing_files(config.project_dir)
         manifests = {member_run_manifest_path(path.parent) for path in checkpoints}
         for path in [*checkpoints, *sorted(manifests)]:
