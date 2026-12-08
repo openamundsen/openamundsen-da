@@ -11,7 +11,7 @@ from typing import Callable, List
 from loguru import logger
 
 from openamundsen_da.core.env import _read_yaml_file
-from openamundsen_da.io.paths import list_station_files_forcing, project_ensemble_forcing_path
+from openamundsen_da.io.paths import find_project_yaml, list_station_files_forcing, project_ensemble_forcing_path
 from openamundsen_da.util.forcing_output import uses_model_side_forcing
 from openamundsen_da.util.retention import active_retention_generation
 from openamundsen_da.methods.viz.maps import project_maps_enabled, render_project_maps
