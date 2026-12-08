@@ -565,6 +565,7 @@ def test_optical_verification_validates_depth_operator_and_source(tmp_path):
 @pytest.mark.parametrize("setting,message", [
     ("'true'", "must be a boolean"), ("true", "requires semi_distributed mode"),
     ("true\n  method: particle_batch_smoother", "requires the particle filter"),
+    ("true\n  method: ensemble_open_loop", "requires the particle filter"),
 ])
 def test_ensemble_diversity_configuration(tmp_path, setting, message):
     project = _write_valid_project(tmp_path)

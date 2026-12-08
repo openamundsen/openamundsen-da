@@ -603,7 +603,7 @@ def load_project_configuration(project_dir: str | Path) -> ProjectConfiguration:
     if not isinstance(diversity, bool):
         errors.append("data_assimilation.ensemble_diversity must be a boolean")
     elif diversity:
-        if da.get("method") == "particle_batch_smoother":
+        if da.get("method", "particle_filter") != "particle_filter":
             errors.append("data_assimilation.ensemble_diversity requires the particle filter")
         if da.get("spatial_mode") != "semi_distributed":
             errors.append("data_assimilation.ensemble_diversity requires semi_distributed mode")

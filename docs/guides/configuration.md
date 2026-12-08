@@ -703,8 +703,8 @@ threshold separately. After resampling, a child inherits all state layers at
 each cell and the forcing corrections for its unit from the selected parent.
 A unit without an accepted observation carries its weights and states forward.
 
-Set `data_assimilation.ensemble_diversity: true` to record snow-state spread and
-parent retention for each terrain unit. The default is `false`. Enable instantaneous
+For the semi-distributed particle filter, set `data_assimilation.ensemble_diversity: true`
+to record snow-state spread and parent retention for each terrain unit. The default is `false`. Enable instantaneous
 setup grid outputs for `snow.swe` (named `swe_instantaneous`) and `snow.depth`
 (named `snowdepth_instantaneous`) at every analysis time, without temporal
 aggregation. Both GeoTIFF and NetCDF are supported.
