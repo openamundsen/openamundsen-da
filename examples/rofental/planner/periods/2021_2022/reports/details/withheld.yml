@@ -17,68 +17,56 @@ observations:
       requested: 3
       selected: 3
       min_spacing_days: 14
-      achieved_min_spacing_days: 38
+      achieved_min_spacing_days: 23
     exclusions:
     - date: '2021-11-02'
       observation_time: '2021-11-02T10:22:01.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_11_02.tif
       period_start: '2021-10-01'
       period_end: '2021-12-31'
-      reason: support_coverage_ratio=0.0574177 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0804333 fails min_support_coverage_ratio=0.1
     - date: '2021-11-29'
       observation_time: '2021-11-29T10:13:51.024000Z'
       source_id: s2_fsc_snowflake_rofental_2021_11_29.tif
       period_start: '2021-10-01'
       period_end: '2021-12-31'
-      reason: support_coverage_ratio=0.014129 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0257118 fails min_support_coverage_ratio=0.1
     - date: '2021-12-07'
       observation_time: '2021-12-07T10:23:19.025000Z'
       source_id: s2_fsc_snowflake_rofental_2021_12_07.tif
       period_start: '2021-10-01'
       period_end: '2021-12-31'
-      reason: support_coverage_ratio=0.0347212 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0460747 fails min_support_coverage_ratio=0.1
     - date: '2022-04-08'
       observation_time: '2022-04-08T10:06:01.024000Z'
       source_id: s2_fsc_snowflake_rofental_2022_04_08.tif
       period_start: '2022-04-01'
       period_end: '2022-06-30'
-      reason: support_coverage_ratio=0.000751541 fails min_support_coverage_ratio=0.1
-    - date: '2022-05-18'
-      observation_time: '2022-05-18T10:06:01Z'
-      source_id: s2_fsc_snowflake_rofental_2022_05_18.tif
-      period_start: '2022-04-01'
-      period_end: '2022-06-30'
-      reason: support_coverage_ratio=0.0345709 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.000539364 fails min_support_coverage_ratio=0.1
     - date: '2022-05-21'
       observation_time: '2022-05-21T10:16:01.024000Z'
       source_id: s2_fsc_snowflake_rofental_2022_05_21.tif
       period_start: '2022-04-01'
       period_end: '2022-06-30'
-      reason: support_coverage_ratio=0.0237487 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0962837 fails min_support_coverage_ratio=0.1
     - date: '2022-05-23'
       observation_time: '2022-05-23T10:05:59Z'
       source_id: s2_fsc_snowflake_rofental_2022_05_23.tif
       period_start: '2022-04-01'
       period_end: '2022-06-30'
-      reason: support_coverage_ratio=0.00961972 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0872544 fails min_support_coverage_ratio=0.1
     - date: '2022-05-26'
       observation_time: '2022-05-26T10:15:59.024000Z'
       source_id: s2_fsc_snowflake_rofental_2022_05_26.tif
       period_start: '2022-04-01'
       period_end: '2022-06-30'
-      reason: support_coverage_ratio=0.00240493 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.00709778 fails min_support_coverage_ratio=0.1
     - date: '2022-06-12'
       observation_time: '2022-06-12T10:05:59.024000Z'
       source_id: s2_fsc_snowflake_rofental_2022_06_12.tif
       period_start: '2022-04-01'
       period_end: '2022-06-30'
-      reason: support_coverage_ratio=0.000150308 fails min_support_coverage_ratio=0.1
-    - date: '2022-06-15'
-      observation_time: '2022-06-15T10:15:59.025000Z'
-      source_id: s2_fsc_snowflake_rofental_2022_06_15.tif
-      period_start: '2022-04-01'
-      period_end: '2022-06-30'
-      reason: support_coverage_ratio=0.0578686 fails min_support_coverage_ratio=0.1
+      reason: support_coverage_ratio=0.0554088 fails min_support_coverage_ratio=0.1
     - date: '2022-06-10'
       observation_time: '2022-06-10T10:16:11.024000Z'
       source_id: s2_fsc_snowflake_rofental_2022_06_10.tif

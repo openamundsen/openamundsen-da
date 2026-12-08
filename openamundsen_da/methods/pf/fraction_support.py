@@ -18,7 +18,7 @@ from openamundsen_da.util.uncertainty_common import assert_same_grid
 
 from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.io.paths import abspath_relative_to, find_project_yaml
-from openamundsen_da.observer.class_config import load_observation_classes, load_wetsnow_classes
+from openamundsen_da.observer.class_config import load_observation_classes, load_wetsnow_classes, valid_optical_fsc
 from openamundsen_da.subdomain.manifest import SubdomainManifest
 from openamundsen_da.util.config_validators import require_mapping
 from openamundsen_da.util.landcover_mask import LandcoverMaskConfig, apply_landcover_mask
@@ -198,16 +198,8 @@ def _netcdf_variable_from_ref(
 
 def _scf_valid_pixels(data: np.ndarray, *, nodata: float | int | None, project_dir: Path) -> np.ndarray:
     classes = load_observation_classes(project_dir, obs_key="snowcover")
-    valid = np.isfinite(data)
-    if nodata is not None and not (isinstance(nodata, float) and np.isnan(nodata)):
-        valid &= data != nodata
-    valid_classes = set(classes.get("valid", []))
-    if valid_classes:
-        valid &= np.isin(data, list(valid_classes))
-    invalid_classes = set(classes.get("cloud", [])) | set(classes.get("water", [])) | set(classes.get("nodata", []))
-    if invalid_classes:
-        valid &= ~np.isin(data, list(invalid_classes))
-    return valid
+    excluded = classes.get("cloud", []) + classes.get("water", []) + classes.get("nodata", [])
+    return valid_optical_fsc(data, classes.get("valid", []), excluded, raster_nodata=nodata)
 
 
 def _wet_snow_valid_pixels(data: np.ndarray, *, nodata: float | int | None, project_dir: Path) -> np.ndarray:

@@ -91,6 +91,16 @@ data_assimilation:
     return project_dir
 
 
+def test_project_validation_rejects_misspelled_optical_reference_setting(tmp_path: Path) -> None:
+    project_dir = _write_valid_project(tmp_path)
+    path = project_dir / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  prior_forcing:", "  benchmark:\n    optical_reference: {min_snow_percent: 10}\n  prior_forcing:"
+    ))
+    with pytest.raises(ProjectValidationError, match="min_snow_percent"):
+        load_project_configuration(project_dir)
+
+
 def test_load_project_configuration_returns_canonical_absolute_paths(tmp_path: Path) -> None:
     project_dir = _write_valid_project(tmp_path)
 
@@ -131,6 +141,43 @@ def test_random_walk_configuration_uses_setup_clock(tmp_path: Path, with_legacy_
     setup.write_text(setup.read_text().replace("3H", "0h"))
     with pytest.raises(ProjectValidationError, match="timestep must be positive"):
         load_project_configuration(project_dir)
+
+
+def test_pf_accepts_stationary_forcing_without_rejuvenation(tmp_path: Path) -> None:
+    project = _write_valid_project(tmp_path)
+    path = project / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  rejuvenation:\n    seed: 13", "  forcing_persistence:\n    precipitation: {decorrelation_hours: 36}"
+        "\n    shortwave: fixed",
+    ))
+    da = load_project_configuration(project).project["data_assimilation"]
+    assert da["forcing_persistence"] == {"precipitation": {"decorrelation_hours": 36}, "shortwave": "fixed"}
+
+
+@pytest.mark.parametrize(("extra", "message"), [
+    ("  random_walk: {}", "incompatible with random_walk"),
+    ("  method: particle_batch_smoother\n  particle_batch_smoother: {forcing_persistence: {}}", "once"),
+    ("  forcing_region_id: ''", "forcing_region_id"),
+])
+def test_stationary_forcing_rejects_conflicting_options(tmp_path: Path, extra: str, message: str) -> None:
+    project = _write_valid_project(tmp_path)
+    path = project / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  prior_forcing:", f"  forcing_persistence: {{}}\n{extra}\n  prior_forcing:",
+    ))
+    with pytest.raises(ProjectValidationError, match=message):
+        load_project_configuration(project)
+
+
+@pytest.mark.parametrize("value", ["false", "{decorrelation_hours: -1}", "{decorrelation_hours: .nan}"])
+def test_pf_rejects_invalid_stationary_forcing_duration(tmp_path: Path, value: str) -> None:
+    project = _write_valid_project(tmp_path)
+    path = project / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  prior_forcing:", f"  forcing_persistence:\n    dew_point: {value}\n  prior_forcing:",
+    ))
+    with pytest.raises(ProjectValidationError, match=r"forcing_persistence.dew_point"):
+        load_project_configuration(project)
 
 
 def test_terrain_filter_accepts_scf_and_rejects_wet_snow_line(tmp_path: Path) -> None:
@@ -388,3 +435,39 @@ def test_station_transfer_rejects_invalid_controls(override: dict, key: str) -> 
     section = {"selection": "background_correlation", "min_abs_correlation": 0.3, **override}
     with pytest.raises(ValueError, match=key):
         station_transfer_config({"spatial_mode": "semi_distributed", "station": {"transfer": section}})
+
+
+@pytest.mark.parametrize(("verification", "message"), [
+    ("{unexpected: []}", "unexpected"),
+    ("{snow_presence_probability: {dates: []}}", "dates"),
+    ("{snow_presence_probability: {}}", "must be a list"),
+    ("{snow_presence_probability: {times: ['2023-04-26']}}", "timezone"),
+])
+def test_optical_verification_rejects_malformed_requests(tmp_path, verification, message):
+    project_dir = _write_valid_project(tmp_path)
+    path = project_dir / "winter.yml"
+    path.write_text(path.read_text().replace("  output:", f"  output:\n    verification: {verification}"))
+    with pytest.raises(ProjectValidationError, match=message):
+        load_project_configuration(project_dir)
+
+
+def test_optical_verification_validates_depth_operator_and_source(tmp_path):
+    project_dir = _write_valid_project(tmp_path)
+    path = project_dir / "winter.yml"
+    path.write_text(path.read_text().replace(
+        "  output:",
+        "  h_of_x: {method: depth_threshold, variable: hs, params: {h0: 0.03}}\n"
+        "  output:\n    verification:\n      snow_presence_probability:\n"
+        "        times: ['2023-04-26T10:05:59.024Z']",
+    ))
+    setup = project_dir.parent.parent / "alpine.yml"
+    base = "timezone: 1\ntimestep: 3h\n" + setup.read_text()
+    setup.write_text(base)
+    with pytest.raises(ProjectValidationError, match="instantaneous"):
+        load_project_configuration(project_dir)
+    setup.write_text(base.replace("    format: netcdf", "    format: netcdf\n    variables:\n"
+                                  "      - {name: snowdepth_instantaneous, var: snow.depth}"))
+    assert load_project_configuration(project_dir).project_dir == project_dir
+    path.write_text(path.read_text().replace("method: depth_threshold", "method: logistic"))
+    with pytest.raises(ProjectValidationError, match="depth_threshold"):
+        load_project_configuration(project_dir)

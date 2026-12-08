@@ -3,7 +3,7 @@
 Create a rejuvenated prior ensemble for the next step from a posterior ensemble
 without duplicating large state files.
 
-Random walks inherit terminal forcing corrections with the snow checkpoint.
+Evolving forcings inherit terminal corrections with the snow checkpoint.
 Semi-distributed projects select parents per terrain unit.
 
 Domain-wide behavior with prior redrawing
@@ -55,6 +55,7 @@ from openamundsen_da.core.constants import (
     MEMBER_SOURCE_POINTER,
 )
 from openamundsen_da.core.env import _read_yaml_file
+from openamundsen_da.core.forcing_persistence import pf_forcing_mode
 from openamundsen_da.core.terrain_forcing import FORCING_FILENAME
 from openamundsen_da.methods.pf.terrain_transition import inherit_forcing_particles, transition_inputs
 from openamundsen_da.io.paths import (
@@ -297,8 +298,9 @@ def _rejuvenate_member_task(
 
 
 def _inheritance_method(da: dict) -> str | None:
-    if "random_walk" in da:
-        return "random_walk"
+    mode = pf_forcing_mode(da)
+    if mode:
+        return mode
     if da.get("spatial_mode") == "semi_distributed":
         return "terrain_inheritance"
     return None
@@ -339,7 +341,7 @@ def rejuvenate(
         outputs = _rejuvenation_output_inventory(
             setup_dir=setup_dir, next_step_dir=next_step_dir, target_ensemble=target_ensemble,
         )
-        source = "random_walk" if inheritance == "random_walk" else "terrain_propagation"
+        source = "terrain_propagation" if inheritance == "terrain_inheritance" else inheritance
         accounting = accounting_summary_delta(before=before_accounting, after=accounting_summary_from_inventory(
             completed_step=next_step_dir.name, inventory=outputs, source=f"{source}_after",
         ), source=source).as_dict()

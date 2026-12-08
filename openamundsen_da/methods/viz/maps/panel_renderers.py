@@ -61,6 +61,7 @@ from openamundsen_da.methods.viz.maps.data import (
     load_static_context,
     load_model_fields,
     load_observation_scene,
+    optical_update_map_fields,
     load_observation_uncertainty_scene,
 )
 from openamundsen_da.methods.viz.maps.hillshade import aspect_hillshade, grid_extent, hillshade, hillshade_extent, hillshade_underlay, terrain_aspect
@@ -1773,7 +1774,7 @@ def render_observation_panel(
         raise ValueError(f"Panel '{panel.kind}' requires a date (panel '{panel.title or panel.kind}')")
     observation = _OBSERVATION_KIND_TO_NAME[panel.kind]
     if panel.source is not None:
-        return render_fraction_model_panel(
+        return render_fraction_source_panel(
             ax,
             panel=panel,
             context=context,
@@ -3225,7 +3226,7 @@ def render_wet_snow_elevation_fraction_panel(
     return {"mappable": image, "values": values, "wsl": wsl_level, "wsl_drawn": wsl_drawn}
 
 
-def render_fraction_model_panel(
+def render_fraction_source_panel(
     ax,
     *,
     panel: MapPanelSpec,
@@ -3238,13 +3239,18 @@ def render_fraction_model_panel(
     observation: str,
     date: pd.Timestamp,
 ) -> dict[str, object]:
-    if observation == "scf" and str(panel.source) in {"open_loop_binary", "prior_probability", "posterior_probability"}:
-        scf_field = _scf_model_probability_array(
-            context=context,
-            source=str(panel.source),
-            date=date,
-            derived_cache=derived_cache,
-        )
+    if observation == "scf" and panel.source in {"open_loop_binary", "prior_probability", "posterior_probability", "observed_binary"}:
+        if panel.kind == "optical_update":
+            cache = {} if derived_cache is None else derived_cache
+            prefix = f"optical-update:{date.isoformat()}:"
+            if prefix + panel.source not in cache:
+                fields = optical_update_map_fields(context, date)
+                cache.update({prefix + name: grid for name, grid in fields.items()})
+            scf_field = cache[prefix + panel.source]
+        else:
+            scf_field = _scf_model_probability_array(
+                context=context, source=panel.source, date=date, derived_cache=derived_cache
+            )
         show_grid = resolve_flag(panel.show_grid, defaults, "show_grid", True)
         if resolve_flag(panel.show_hillshade, defaults, "show_hillshade", False):
             hillshade_mode = resolve_hillshade_extent(panel, defaults, builtin="roi")
@@ -3305,14 +3311,15 @@ def render_fraction_model_panel(
             show_y_ticklabels=panel.col == 0,
         )
         if resolve_flag(panel.show_colorbar, defaults, "show_colorbar", True):
-            if str(panel.source) == "prior_probability":
-                colorbar_label = "prior snow cover probability [%]"
-            elif str(panel.source) == "posterior_probability":
-                colorbar_label = "posterior snow cover probability [%]"
+            if is_probability:
+                colorbar_label = "prior snow cover probability [%]" if panel.source == "prior_probability" else "posterior snow cover probability [%]"
+                ticks, ticklabels = (0, 20, 40, 60, 80, 100), ()
+            elif panel.kind == "optical_update":
+                colorbar_label = None
+                ticks, ticklabels = (0, 1), ("snow-free", "snow")
             else:
                 colorbar_label = "binary snow cover [%]"
-            ticks = (0, 20, 40, 60, 80, 100) if is_probability else (0, 1)
-            ticklabels = () if is_probability else ("0", "100")
+                ticks, ticklabels = (0, 1), ("0", "100")
             attach_colorbar(
                 ax,
                 image,

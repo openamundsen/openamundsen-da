@@ -6,7 +6,7 @@ import json
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from functools import cache
 from pathlib import Path
 
@@ -17,9 +17,10 @@ from openamundsen_da.planner.layout import (
     PlanningPeriod, compile_period_rules, load_evaluation_rules, load_schedule_rules, read_period,
     schedule_rules_path, schedule_table_path, table_path,
 )
+from openamundsen_da.planner.project_timing import ProjectTiming
 from openamundsen_da.planner.selection import Rule
 from openamundsen_da.planner.tables import read_rows
-from openamundsen_da.util.observation_time import match_observation_to_model_time, parse_model_timestep, parse_utc_timestamp
+from openamundsen_da.util.observation_time import match_observation_to_model_time, parse_utc_timestamp
 from openamundsen_da.util.station_da import is_station_variable
 from openamundsen_da.util.yaml_utils import read_yaml_mapping
 
@@ -35,6 +36,7 @@ class ScheduleReport:
     rules: list[Rule] = field(default_factory=list)
     inventory: list[dict] = field(default_factory=list)
     withheld: list[dict] | None = None
+    timing: ProjectTiming | None = None
 
 
 def _value(row, key):
@@ -382,22 +384,6 @@ def _current_observation(row, current, shared):
     return observation
 
 
-def _windows(project, timestep, dates):
-    from openamundsen_da.pipeline.project_skeleton import ProjectConfig, ProjectStepPlan, propagation_windows
-
-    config = ProjectConfig(
-        start=datetime.fromisoformat(str(project["start_date"])),
-        end=datetime.fromisoformat(str(project["end_date"])),
-        assimilation_event_dates=[datetime.combine(day, time.min) for day in sorted(dates)],
-    )
-    if (project.get("data_assimilation") or {}).get("method") == "particle_batch_smoother":
-        # The smoother first matches against the continuous project clock, then
-        # assigns the matched instant to its winter, including local-midnight crossings.
-        timeline = ProjectStepPlan("project", config.start, config.end)
-        return dict.fromkeys(dates, timeline)
-    return dict(zip(sorted(dates), propagation_windows(timestep, config)))
-
-
 def _match_update(obs, window, timestep, timezone):
     times = pd.date_range(window.start, window.end, freq=timestep)
     day = _day(obs["date"])
@@ -416,11 +402,11 @@ def _match_update(obs, window, timestep, timezone):
         raise ValueError("acquisition time unknown; this model step requires source metadata")
 
 
-def _suggest_replacement(project_dir, project, shared, rule, target, selected, holdouts, active,
-                         start, end, timestep, timezone):
+def _suggest_replacement(project_dir, timing, shared, rule, target, selected, holdouts, active, timezone):
     from openamundsen_da.planner.selection import candidate_rank, screening_issues, unreserved_candidate
 
     occupied = {_day(r["date"]) for r in selected if r.get("date")}
+    start, end = timing.start.date(), timing.end.date()
     lower = max(start, rule.start, target - timedelta(days=rule.tolerance_days))
     upper = min(end, rule.end, target + timedelta(days=rule.tolerance_days))
     days = {lower + timedelta(days=i) for i in range((upper - lower).days + 1)} - occupied
@@ -442,8 +428,8 @@ def _suggest_replacement(project_dir, project, shared, rule, target, selected, h
                 candidate = unreserved_candidate(candidate, holdouts)
                 if candidate is None or screening_issues(candidate, rule):
                     continue
-                windows = _windows(project, timestep, occupied | {_day(day)})
-                _match_update(candidate, windows[_day(day)], timestep, timezone)
+                windows = timing.windows(occupied | {_day(day)})
+                _match_update(candidate, windows[_day(day)], timing.timestep, timezone)
             except (ValueError, TypeError, KeyError):
                 continue
             candidates.append(candidate)
@@ -476,9 +462,9 @@ def validate_schedule(project_dir, *, schedule=None, inventory=None, rules=None,
         withheld_rows = _read_table(inputs.withheld, project_dir)
         if inputs.withheld:
             report.withheld = withheld_rows
-        start = datetime.fromisoformat(str(project["start_date"])).date()
-        end = datetime.fromisoformat(str(project["end_date"])).date()
-        timestep = parse_model_timestep(setup.get("timestep"))
+        timing = ProjectTiming.from_config(project, setup)
+        report.timing = timing
+        start, end = timing.start.date(), timing.end.date()
         plan = read_period(inputs.period_dir) if inputs.period_dir else None
         report.period = plan
         base_year = year
@@ -553,7 +539,7 @@ def validate_schedule(project_dir, *, schedule=None, inventory=None, rules=None,
         from openamundsen_da.planner.selection import generate_schedule
 
         try:
-            generated = generate_schedule(inventory_rows, active, chosen, [row for _, row in reserved])
+            generated = generate_schedule(inventory_rows, active, chosen, [row for _, row in reserved], timing=timing)
         except ValueError as exc:
             report.errors.append(f"cannot resolve overlapping schedule targets: {exc}")
             return {}
@@ -562,7 +548,7 @@ def validate_schedule(project_dir, *, schedule=None, inventory=None, rules=None,
     current = _observations(project_dir, start, end, requested, report)
     actual = {_day(row["date"]) for _, row in selected if row.get("date")}
     try:
-        windows = _windows(project, timestep, actual)
+        windows = timing.windows(actual)
     except ValueError as exc:
         dates = ", ".join(f"row {i} date {r['date']}" for i, r in selected if r.get("date"))
         report.errors.append(f"propagation windows ({dates}): {exc}")
@@ -628,7 +614,7 @@ def validate_schedule(project_dir, *, schedule=None, inventory=None, rules=None,
                     raise ValueError(f"product: observation product {obs['product']} differs from project")
                 if not is_withheld and day in windows:
                     try:
-                        _match_update(obs, windows[day], timestep, setup.get("timezone"))
+                        _match_update(obs, windows[day], timing.timestep, setup.get("timezone"))
                     except ValueError as exc:
                         report.errors.append(f"{label} observation_time: {exc}")
                 limits = inherited_evaluation_limits(compiled, variable, day) if is_withheld and plan is None else None
@@ -641,9 +627,9 @@ def validate_schedule(project_dir, *, schedule=None, inventory=None, rules=None,
                     continue
                 if any(matches_holdout(obs, h) for h in holds):
                     suggestion = (
-                        _suggest_replacement(project_dir, project, shared, rule, target,
+                        _suggest_replacement(project_dir, timing, shared, rule, target,
                                              [r for j, r in selected if j != i], holds, active,
-                                             start, end, timestep, setup.get("timezone"))
+                                             setup.get("timezone"))
                         if rule and target else "no replacement proposed; target and timing tolerance unassessed"
                     )
                     report.errors.append(f"{label} source_id: withheld for evaluation; {suggestion}")

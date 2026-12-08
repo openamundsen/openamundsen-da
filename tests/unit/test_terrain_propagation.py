@@ -12,6 +12,7 @@ import yaml
 from openamundsen import modules, statevars
 from rasterio.transform import from_origin
 
+from openamundsen_da.core.forcing_persistence import StationaryForcing
 from openamundsen_da.core.prior_forcing import build_prior_ensemble, validate_prior_forcing_manifest
 from openamundsen_da.core.random_walk import ForcingWalk, WalkConfig
 from openamundsen_da.core.runner import _dump_init_data, _resolve_state_file
@@ -39,7 +40,10 @@ WALK = {
 }
 
 
-def _setup(tmp: Path, local: bool, compact: bool = False, *, walk=False, region_id=None):
+PERSISTENCE = {"precipitation": {"decorrelation_hours": 24}}
+
+
+def _setup(tmp: Path, local: bool, compact: bool = False, *, forcing_mode=None, region_id=None):
     setup = tmp / ("local" if local else "global")
     project = setup / "projects" / "demo"
     meteo = setup / "meteo"
@@ -58,10 +62,10 @@ def _setup(tmp: Path, local: bool, compact: bool = False, *, walk=False, region_
         "  prior_forcing: {ensemble_size: 2, random_seed: 10, sigma_t: 2, sigma_rh: 1, "
         "sigma_p: 0.1, mu_p: 0.1, sigma_sw: 0.05}\n"
     )
-    if walk:
+    if forcing_mode:
         config_path = project / "demo.yml"
         config = yaml.safe_load(config_path.read_text())
-        config["data_assimilation"]["random_walk"] = WALK
+        config["data_assimilation"][forcing_mode] = WALK if forcing_mode == "random_walk" else PERSISTENCE
         if region_id is not None:
             config["data_assimilation"]["forcing_region_id"] = region_id
         config_path.write_text(yaml.safe_dump(config))
@@ -144,12 +148,20 @@ def test_two_window_terrain_ancestry_preserves_full_layers_and_forcing(tmp_path,
 
 
 @pytest.mark.parametrize("local,resampled", [(False, False), (False, True), (True, True)])
-def test_random_walk_inherits_terminal_forcing_with_parent_snow(tmp_path, local, resampled):
-    setup, first, second, _ = _setup(tmp_path, local, compact=True, walk=True)
+@pytest.mark.parametrize("forcing_mode", ["random_walk", "forcing_persistence"])
+def test_evolving_forcing_inherits_terminal_forcing_with_parent_snow(tmp_path, local, resampled, forcing_mode):
+    setup, first, second, _ = _setup(tmp_path, local, compact=True, forcing_mode=forcing_mode)
     units = [1, 2] if local else [1]
     origin = pd.Timestamp("2023-01-01")
     checkpoint = pd.Timestamp("2023-01-01 12:00")
-    config = WalkConfig.parse(WALK, "12h")
+    da = yaml.safe_load((first.parent.parent / "demo.yml").read_text())["data_assimilation"]
+
+    def trajectory(member, start, rows):
+        values = list(rows.values())
+        if forcing_mode == "forcing_persistence":
+            return StationaryForcing(da, 10, member, origin, "12h", values, checkpoint=start)
+        return ForcingWalk(WalkConfig.parse(WALK, "12h"), 10, member, origin, start, values)
+
     terminal = {}
     open_loop = open_loop_dir(first)
     for i, member in enumerate(["open_loop", *MEMBERS]):
@@ -161,10 +173,12 @@ def test_random_walk_inherits_terminal_forcing_with_parent_snow(tmp_path, local,
         assert (meteo_dir_for_member(root) / "A.csv").read_bytes() == (
             meteo_dir_for_member(open_loop) / "A.csv"
         ).read_bytes()
-        walk = ForcingWalk(config, 10, member, origin, origin, list(initial.values()))
+        walk = trajectory(member, origin, initial)
         terminal[member] = dict(zip(units, walk.at(checkpoint), strict=True))
         write_terminal_forcing(root, units, checkpoint, walk)
         assert not np.array_equal(terminal[member][1], initial[1])
+        if forcing_mode == "forcing_persistence":
+            np.testing.assert_array_equal(terminal[member][1][[0, 2, 3]], np.array(initial[1])[[0, 2, 3]])
 
     if local:
         # Only unit 1 selects parent 1 twice. Unit 2 carries both parents.
@@ -189,7 +203,7 @@ def test_random_walk_inherits_terminal_forcing_with_parent_snow(tmp_path, local,
     kwargs = dict(setup_dir=setup, prev_step_dir=first, next_step_dir=second)
     rejuvenate(**kwargs)
     manifest = validate_rejuvenation_manifest(**kwargs)
-    assert manifest["propagation_method"] == "random_walk"
+    assert manifest["propagation_method"] == forcing_mode
     assert sum(row["path"].endswith(TERMINAL_FORCING_FILENAME) for row in manifest["input_inventory"]) == 2
 
     next_at = {}
@@ -213,7 +227,7 @@ def test_random_walk_inherits_terminal_forcing_with_parent_snow(tmp_path, local,
         assert (meteo_dir_for_member(child) / "A.csv").read_bytes() == (
             meteo_dir_for_member(open_loop_dir(second)) / "A.csv"
         ).read_bytes()
-        continuation = ForcingWalk(config, 10, member, origin, checkpoint, list(corrections.values()))
+        continuation = trajectory(member, checkpoint, corrections)
         next_at[member] = continuation.at(pd.Timestamp("2023-01-02"))[0]
 
     assert not np.array_equal(next_at[MEMBERS[0]], next_at[MEMBERS[1]])
@@ -232,9 +246,10 @@ def test_random_walk_inherits_terminal_forcing_with_parent_snow(tmp_path, local,
         validate_rejuvenation_manifest(**kwargs)
 
 
-def test_random_walk_initial_draws_use_region_identity(tmp_path):
+@pytest.mark.parametrize("forcing_mode", ["random_walk", "forcing_persistence"])
+def test_evolving_forcing_initial_draws_use_region_identity(tmp_path, forcing_mode):
     def draws(directory, region):
-        return _setup(tmp_path / directory, False, walk=True, region_id=region)[-1]
+        return _setup(tmp_path / directory, False, forcing_mode=forcing_mode, region_id=region)[-1]
 
     north = draws("first", "north")
     assert north == draws("replay", "north")

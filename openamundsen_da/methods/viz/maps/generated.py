@@ -7,13 +7,14 @@ from pathlib import Path
 import pandas as pd
 
 from openamundsen_da.benchmark.extract.cases import benchmark_variable_spec
+from openamundsen_da.benchmark.optical_reference import read_optical_reference
 from openamundsen_da.io.paths import project_fraction_envelope_path
 from openamundsen_da.methods.viz.fraction_series import load_fraction_series, load_open_loop_fraction_series
 from openamundsen_da.methods.viz.maps.config import LayoutSpec, MapDefaults, MapPanelSpec, MapRecipe
+from openamundsen_da.methods.viz.maps.data import is_top_level_subdomain_project
 from openamundsen_da.observer.summary_paths import resolve_fraction_summary_path
 from openamundsen_da.subdomain.manifest import SubdomainManifest
 from openamundsen_da.util.da_events import AssimilationEvent, load_assimilation_events
-from openamundsen_da.util.run_mode import read_run_mode
 
 
 GENERATED_DA_MAPS_SUBDIR = "da_events"
@@ -96,7 +97,7 @@ def _relation_for_variable(
 
 
 def _fraction_model_support_available(project_dir: Path, variable: str) -> bool:
-    if _is_top_level_subdomain_project(project_dir):
+    if is_top_level_subdomain_project(project_dir):
         return _top_level_subdomain_fraction_support_available(project_dir, variable)
     if not (project_dir / "steps").is_dir():
         return False
@@ -174,7 +175,8 @@ def _snow_depth_row(*, row: int, label: str, event_variable: str) -> GeneratedRo
 
 
 def _fraction_row(*, row: int, kind: str, label: str) -> GeneratedRow:
-    if kind == "fsc":
+    if kind in {"fsc", "optical_update"}:
+        binary_reference = kind == "optical_update"
         return GeneratedRow(
             label=label,
             panels=(
@@ -205,7 +207,13 @@ def _fraction_row(*, row: int, kind: str, label: str) -> GeneratedRow:
                     show_hillshade=True,
                     hillshade_extent="roi",
                 ),
-                MapPanelSpec(kind=kind, row=row, col=3, title="Satellite FSC observation"),
+                MapPanelSpec(
+                    kind=kind,
+                    row=row,
+                    col=3,
+                    source="observed_binary" if binary_reference else None,
+                    title="Observed binary snow cover" if binary_reference else "Satellite FSC observation",
+                ),
             ),
         )
     return GeneratedRow(
@@ -270,6 +278,11 @@ def _wet_snow_elevation_fraction_row(*, row: int, variable: str) -> GeneratedRow
 
 def _generated_rows_for_event(project_dir: Path, event: AssimilationEvent) -> tuple[GeneratedRow, ...]:
     rows: list[GeneratedRow] = []
+    matched_update = (
+        event.variable == "scf"
+        and not is_top_level_subdomain_project(project_dir)
+        and read_optical_reference(project_dir) is not None
+    )
     row_index = 0
     if event.variable == "station_hs":
         rows.append(_snow_depth_row(row=row_index, label=_variable_label("station_hs"), event_variable=event.variable))
@@ -277,8 +290,9 @@ def _generated_rows_for_event(project_dir: Path, event: AssimilationEvent) -> tu
     elif event.variable == "station_swe":
         rows.append(_snow_depth_row(row=row_index, label=_variable_label("station_swe"), event_variable=event.variable))
         row_index += 1
-    elif event.variable == "scf" and _fraction_model_support_available(project_dir, "scf"):
-        rows.append(_fraction_row(row=row_index, kind="fsc", label=_stream_row_label("scf")))
+    elif event.variable == "scf" and (matched_update or _fraction_model_support_available(project_dir, "scf")):
+        kind = "optical_update" if matched_update else "fsc"
+        rows.append(_fraction_row(row=row_index, kind=kind, label=_stream_row_label("scf")))
         row_index += 1
         hs_relation = _relation_for_variable(
             project_dir,
@@ -336,11 +350,6 @@ def _generated_rows_for_event(project_dir: Path, event: AssimilationEvent) -> tu
     return tuple(rows)
 
 
-def _is_top_level_subdomain_project(project_dir: Path) -> bool:
-    manifest_path = Path(project_dir) / "subdomains" / "subdomain_manifest.json"
-    return read_run_mode(project_dir) == "subdomain" and manifest_path.is_file()
-
-
 def _top_level_subdomain_fraction_support_available(project_dir: Path, variable: str) -> bool:
     if variable != "scf":
         return False
@@ -365,7 +374,7 @@ def _top_level_subdomain_fraction_support_available(project_dir: Path, variable:
 
 
 def _use_large_subdomain_snow_layout(project_dir: Path, rows: tuple[GeneratedRow, ...]) -> bool:
-    if len(rows) != 1 or not _is_top_level_subdomain_project(project_dir):
+    if len(rows) != 1 or not is_top_level_subdomain_project(project_dir):
         return False
     panels = rows[0].panels
     return len(panels) == 4 and all(panel.kind == "snow_depth" for panel in panels)
@@ -376,7 +385,7 @@ def _use_top_level_subdomain_scf_layout(
     event: AssimilationEvent,
     rows: tuple[GeneratedRow, ...],
 ) -> bool:
-    if event.variable != "scf" or not _is_top_level_subdomain_project(project_dir):
+    if event.variable != "scf" or not is_top_level_subdomain_project(project_dir):
         return False
     if len(rows) < 2:
         return False

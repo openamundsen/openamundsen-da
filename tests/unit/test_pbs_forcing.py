@@ -90,7 +90,7 @@ def test_winter_initial_draws_shared_between_settings_independent_between_winter
         members = [root / name for name in ("member_001", "member_002")]
         keys = ("delta_T", "f_p", "delta_dew_point", "f_sw")
         draws = np.array([[row[key] for key in keys] for row in manifest["members"]])
-        if da.get("method") == "particle_batch_smoother":
+        if da.get("method") == "particle_batch_smoother" or "forcing_persistence" in da:
             for i, member in enumerate(members):
                 assert (member / "meteo" / "station.csv").read_bytes() == ol_csv
                 np.testing.assert_array_equal(draws[i], read_unit_forcing(member, [1])[1])
@@ -101,6 +101,10 @@ def test_winter_initial_draws_shared_between_settings_independent_between_winter
     assert np.all(fixed[0] != fixed[1])
     matched_pf = draw("filter", "2022-10-01", {"prior_forcing": PRIOR}, 1)
     np.testing.assert_array_equal(fixed, matched_pf)
+    stationary_pf = draw("stationary_filter", "2022-10-01", {
+        "forcing_persistence": {"precipitation": {"decorrelation_hours": 24}}, "prior_forcing": PRIOR,
+    }, 2)
+    np.testing.assert_array_equal(short, stationary_pf)
     other_winter = draw("fixed", "2023-10-01", configuration(), 1, step_name="step_01_20231001")
     assert np.all(other_winter != fixed)
 

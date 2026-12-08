@@ -7,6 +7,9 @@ continuity, forcing persistence and daily summaries in both spatial modes.
 The [Rofental PBS example](../examples/README.md#try-the-particle-batch-smoother)
 exercises the same method through the public project commands.
 
+The stationary forcing tests compare PF window restarts with a continuous reference,
+check inheritance across terrain units and compare the PF and PBS forcing trajectories.
+
 ## Recommended Workflow
 
 Start a feature branch from its intended target and open a draft PR for fast
@@ -513,4 +516,4 @@ station altitudes distributed by the upstream Rofental example, including
 
 ## Observation Planner
 
-Run `pytest -q tests/unit -k planner` for the Observation Planner contracts. The Rofental replay regenerates schedules and grouped reporting details from the four shipped CSV inventories and checks the reviewed assignments, withheld observations and timeline counts.
+Run `pytest -q tests/unit -k planner` for the Observation Planner contracts. The Rofental replay regenerates schedules and grouped reporting details from the four shipped CSV inventories using the corresponding project bounds. It checks the reviewed assignments, withheld observations and timeline counts. Planner tests also cover inventory-only drafts and the final propagation step required by the particle filter.

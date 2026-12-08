@@ -128,22 +128,7 @@ def netcdf_band_index_for_token(
     raise ValueError(f"NetCDF timestamp token {target_raw!r} not found in {Path(path).name}")
 
 
-def _nodata_value(da: xr.DataArray) -> float | int | None:
-    for source in (da.encoding, da.attrs):
-        for key in ("_FillValue", "missing_value"):
-            if key not in source:
-                continue
-            value = source[key]
-            if np.ndim(value) > 0:
-                value = np.asarray(value).reshape(-1)[0]
-            try:
-                return float(value)
-            except Exception:
-                return None
-    return None
-
-
-def _netcdf_slice(path: str | Path, variable: str, *, band_index: int) -> tuple[np.ndarray, object, CRS | None, float | int | None]:
+def _netcdf_slice(path: str | Path, variable: str, *, band_index: int) -> tuple[np.ndarray, object, CRS | None]:
     with xr.open_dataset(path) as ds:
         if variable not in ds:
             raise ValueError(f"Variable '{variable}' not found in {Path(path).name}")
@@ -158,7 +143,7 @@ def _netcdf_slice(path: str | Path, variable: str, *, band_index: int) -> tuple[
         if "y" not in da.dims or "x" not in da.dims:
             raise ValueError(f"Variable '{variable}' in {Path(path).name} must have 'y' and 'x' dimensions")
         da = da.transpose("y", "x")
-        data = np.asarray(da.values, dtype=np.float32)
+        data = np.asarray(da.values, dtype=np.result_type(da.dtype, np.float32))
         x = np.asarray(ds["x"].values, dtype=float)
         y = np.asarray(ds["y"].values, dtype=float)
         if x.size < 2 or y.size < 2:
@@ -182,9 +167,8 @@ def _netcdf_slice(path: str | Path, variable: str, *, band_index: int) -> tuple[
             data.shape[0],
         )
         crs = crs_from_netcdf(ds, variable=variable)
-        nodata = _nodata_value(da)
 
-    return data, transform, crs, nodata
+    return data, transform, crs
 
 
 @contextmanager
@@ -196,21 +180,22 @@ def open_netcdf_variable_raster(
 ) -> Iterator[DatasetReader]:
     """Open one NetCDF variable slice as an in-memory rasterio dataset."""
 
-    data, transform, crs, nodata = _netcdf_slice(path, variable, band_index=band_index)
+    data, transform, crs = _netcdf_slice(path, variable, band_index=band_index)
     profile = {
         "driver": "GTiff",
         "height": int(data.shape[0]),
         "width": int(data.shape[1]),
         "count": 1,
-        "dtype": "float32",
+        "dtype": data.dtype,
         "transform": transform,
         "crs": crs,
-        "nodata": nodata,
+        # xarray has already masked storage-domain fill values before CF scaling.
+        "nodata": np.nan,
     }
     memfile = MemoryFile()
     try:
         with memfile.open(**profile) as dst:
-            dst.write(data.astype(np.float32, copy=False), 1)
+            dst.write(data, 1)
         with memfile.open() as src:
             yield src
     finally:

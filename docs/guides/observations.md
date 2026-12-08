@@ -52,6 +52,20 @@ preprocessor masks the ROI and configured exclusions and writes
 `scf_summary.csv`. When uncertainty-aware processing is enabled, NetCDF variables
 or GeoTIFF `<stem>_uncertainty.tif` sidecars must be present as configured.
 
+For optical fractional snow cover expressed in percent, listing all integers
+from 0 through 100 in `obs.snowcover.classes.valid` selects the continuous
+0–100% range. A pixel with 42.5% cover contributes 0.425 to the mean over
+valid pixels. A shorter list such as `[0, 100]` selects only the listed values.
+Cloud, water, missing values and the configured spatial masks are excluded.
+The `scf` column is the mean of the valid pixel fractions. The integer
+`n_snow` column is their sum rounded to the nearest whole pixel.
+
+For existing projects with decimal optical data, regenerate the snow-cover
+summary with `openamundsen-da observations snow-cover <project-dir> --overwrite`
+and rebuild the planner inventory before regenerating selections. To repeat an
+assimilation that used the earlier optical weights, run a freshly prepared
+project with the updated observations.
+
 Satellite products can reference a tracked acquisition manifest with columns
 `product`, `source`, `product_identity`, `acquisition_time`, `time_source` and
 `time_quality`. Acquisition time is resolved from the CF time coordinate,

@@ -10,15 +10,16 @@ from openamundsen_da.cli import main
 from openamundsen_da.planner.reporting import read_report_targets
 from openamundsen_da.planner.selection import matches_holdout
 from openamundsen_da.planner.tables import read_rows
+from openamundsen_da.util.yaml_utils import read_yaml_mapping
 
 PLANNER = Path(__file__).resolve().parents[2] / "examples" / "rofental" / "planner"
 TITLE = "Rofental assimilation schedules and withheld observations"
 CADENCES = ("monthly", "14-day", "7-day")
 REVIEWED_COUNTS = [
-    (2019, 6, (14, 23, 43)),
-    (2020, 6, (14, 25, 47)),
-    (2021, 5, (15, 24, 45)),
-    (2022, 6, (14, 26, 42)),
+    (2019, 6, (14, 24, 46)),
+    (2020, 6, (14, 28, 50)),
+    (2021, 5, (15, 24, 48)),
+    (2022, 6, (14, 25, 43)),
 ]
 
 
@@ -32,13 +33,23 @@ def test_reviewed_winter_is_reproducible(tmp_path, monkeypatch, year, reserved, 
     period.mkdir(parents=True)
     for filename in ("period.yml", "inventory.csv"):
         copyfile(reviewed / filename, period / filename)
+    setup = tmp_path / "rofental"
+    project = setup / "projects" / period.name
+    project.mkdir(parents=True)
+    copyfile(PLANNER.parent / "rofental.yml", setup / "rofental.yml")
+    # The first reviewed project starts three days after its planning period.
+    first_day = "04" if year == 2019 else "01"
+    (project / f"{project.name}.yml").write_text(
+        f"start_date: '{year}-10-{first_day}'\nend_date: '{year + 1}-06-30 21:00'\n"
+    )
 
     assert main(["planner", "holdouts", "--period", str(period)]) == 0
     assert (period / "withheld.yml").read_bytes() == (reviewed / "withheld.yml").read_bytes()
     held = read_rows(period / "withheld.yml")
     assert len(held) == reserved
     for cadence, count in zip(CADENCES, expected, strict=True):
-        assert main(["planner", "generate", "--period", str(period), "--schedule", cadence]) == 0
+        assert main(["planner", "generate", "--period", str(period), "--schedule", cadence,
+                     "--project-dir", str(project)]) == 0
         table = Path("schedules") / f"{cadence}.yml"
         assert (period / table).read_bytes() == (reviewed / table).read_bytes()
         updates = read_rows(period / table)
@@ -61,7 +72,8 @@ def test_reviewed_winter_is_reproducible(tmp_path, monkeypatch, year, reserved, 
     details = reports / "details"
     assert {p.stem for p in details.iterdir()} == {"withheld", *CADENCES}
     for path in details.iterdir():
-        assert path.read_bytes() == (reviewed / path.relative_to(period)).read_bytes()
+        # YAML emitters wrap long explanations differently. Compare every report field.
+        assert read_yaml_mapping(path) == read_yaml_mapping(reviewed / path.relative_to(period))
 
 
 def test_four_panel_timeline_matches_reviewed_winter_plots(monkeypatch):

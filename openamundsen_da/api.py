@@ -11,6 +11,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from openamundsen_da.configuration import ProjectConfiguration, load_project_configuration
+from openamundsen_da.core.forcing_persistence import uses_evolving_forcing
 from openamundsen_da.core.terrain_forcing import FORCING_FILENAME, walk_forcing_files
 from openamundsen_da.exceptions import (
     LowDiskSpaceError,
@@ -56,6 +57,7 @@ from openamundsen_da.terrain_units import (
 )
 from openamundsen_da.util.perf_monitor import PerfMonitorConfig, capture_perf_snapshot
 from openamundsen_da.util.retention import validate_retained_consumers
+from openamundsen_da.util.verification_times import verification_consumers
 
 
 PREPARATION_SCHEMA_VERSION = 2
@@ -263,13 +265,27 @@ def prepare_project(project_dir: str | Path, *, overwrite: bool = False) -> Prep
 
 
 def render_project(project_dir: str | Path, *, max_workers: int | None = None) -> RenderResult:
-    """Strictly regenerate configured plots, maps and project report."""
+    """Regenerate configured plots, maps, optical update scores and the project report."""
     config = load_project_configuration(project_dir)
     try:
         if config.project["data_assimilation"].get("method") == "particle_batch_smoother":
             from openamundsen_da.pipeline.batch_smoother import render_batch_project
 
             return render_batch_project(config.project_dir)
+        benchmark = config.project["data_assimilation"].get("benchmark") or {}
+        if "optical_reference" in benchmark:
+            from openamundsen_da.benchmark.optical_reference import parse_optical_reference
+            from openamundsen_da.benchmark.optical_scores import write_optical_update_scores
+            from openamundsen_da.benchmark.pipeline import load_benchmark_config
+            from openamundsen_da.methods.viz.maps.data import is_top_level_subdomain_project
+
+            if not is_top_level_subdomain_project(config.project_dir):
+                settings = parse_optical_reference(benchmark)
+                write_optical_update_scores(
+                    setup_dir=config.setup_dir, project_dir=config.project_dir,
+                    results_dir=load_benchmark_config(config.project_dir).output_dir,
+                    settings=settings, reuse_retained=True,
+                )
         return render_required_project_outputs(config.project_dir, max_workers=max_workers)
     except Exception as exc:
         if isinstance(exc, ProjectRenderError):
@@ -322,6 +338,7 @@ def _required_run_outputs(config: ProjectConfiguration) -> tuple[Path | None, Pa
             ))
     else:
         required.extend([compact, benchmark])
+        required.extend(verification_consumers(config.project_dir))
     missing = [path for path in required if not path.is_file()]
     if missing:
         raise ProjectRunError("Required run output(s) missing: " + ", ".join(str(path) for path in missing))
@@ -360,14 +377,14 @@ def _forcing_run_outputs(config: ProjectConfiguration) -> list[Path]:
     da = config.project["data_assimilation"]
     batch = da.get("method") == "particle_batch_smoother"
     local = da.get("spatial_mode") == "semi_distributed" and not batch
-    walking = "random_walk" in da or batch
-    if not local and not walking:
+    evolving = uses_evolving_forcing(da)
+    if not local and not evolving:
         return []
     steps = list_steps_sorted(config.project_dir)
     files = [path for step in steps[:-1] for path in terrain_analysis_paths(step)] if local else []
     if batch:
         files.extend(_pbs_member_manifests(config))
-    if walking:
+    if evolving:
         checkpoints = walk_forcing_files(config.project_dir)
         manifests = {member_run_manifest_path(path.parent) for path in checkpoints}
         for path in [*checkpoints, *sorted(manifests)]:

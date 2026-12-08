@@ -130,6 +130,47 @@ def test_public_cleanup_deletes_generation_tree_and_retains_compact_authority(
     )
 
 
+def test_missing_optical_update_blocks_runtime_cleanup(tmp_path: Path) -> None:
+    project = tmp_path / "setup/projects/project_2022_2023"
+    _write_project_yaml(project, retention="compact")
+    config = project / "project_2022_2023.yml"
+    config.write_text(config.read_text() + (
+        "  benchmark:\n    optical_reference: {primary_fsc_percent: 10, min_valid_area_percent: 75}\n"
+        "  assimilation_events: [{date: '2022-10-01', variable: scf}]\n"
+        "obs: {snowcover: {product_tag: SNOWCOVER}}\n"
+    ))
+    for path in ("grids/da_output_grids.nc", "points/ensemble_points.nc", "forcing/ensemble_forcing.nc"):
+        retained = project / "results" / path
+        retained.parent.mkdir(parents=True)
+        retained.touch()
+    _write_render_completion(project)
+    with pytest.raises(RuntimeError, match="optical_updates.*2022-10-01"):
+        cleanup_mod.runtime_retained_consumers(project)
+
+
+def test_withheld_probability_required_before_compact_cleanup(tmp_path: Path) -> None:
+    project = tmp_path / "setup/projects/project_2022_2023"
+    _write_project_yaml(project, retention="compact")
+    (project.parent.parent / "rofental.yml").write_text("timestep: 3h\ntimezone: 1\n")
+    config = project / "project_2022_2023.yml"
+    config.write_text(config.read_text() + (
+        "    verification:\n      snow_presence_probability:\n"
+        "        times: ['2022-10-01T10:11:00Z']\n"
+    ))
+    for name in ("grids/da_output_grids.nc", "points/ensemble_points.nc", "forcing/ensemble_forcing.nc"):
+        retained = project / "results" / name
+        retained.parent.mkdir(parents=True)
+        retained.touch()
+    _write_render_completion(project)
+    with pytest.raises(RuntimeError, match="snow_presence_probability"):
+        cleanup_mod.runtime_retained_consumers(project)
+    path, = cleanup_mod.verification_consumers(project)
+    path.parent.mkdir(parents=True)
+    path.touch()
+    assert path in cleanup_mod.runtime_retained_consumers(project)
+    assert path in cleanup_mod._retained_consumers_for_class(project, artifact_class="member_grid")
+
+
 def test_runtime_predecessor_cleanup_records_rolling_bytes_without_v5_batches(
     tmp_path: Path,
 ) -> None:

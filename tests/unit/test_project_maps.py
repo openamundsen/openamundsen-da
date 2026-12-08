@@ -182,7 +182,7 @@ def _write_eurac_observation_netcdf(path: Path) -> None:
     data = np.array(
         [
             [
-                [100.0, 90.0, 50.0, 0.0],
+                [100.0, 90.75, 50.0, 0.0],
                 [100.0, 205.0, 50.0, 0.0],
                 [100.0, 90.0, 255.0, 0.0],
                 [100.0, 90.0, 50.0, 0.0],
@@ -391,7 +391,7 @@ def _build_project_fixture(
             dir: obs/snowcover
             product_tag: SNOWCOVER
             classes:
-              valid: [0, 50, 90, 100]
+              valid: [0, 10, 20, 40, 50, 60, 80, 90, 100]
               cloud: [205]
               water: [210]
               nodata: [255]
@@ -1720,6 +1720,15 @@ def test_generated_da_map_recipes_use_tall_scf_layout_for_top_level_subdomain_sc
     _write_runtime_subdomain_manifest(project_dir, setup_dir)
     write_run_mode(project_dir, "subdomain")
 
+    config_path = project_dir / "project_demo.yml"
+    config = yaml.safe_load(config_path.read_text())
+    config["data_assimilation"]["benchmark"] = {
+        "optical_reference": {"primary_fsc_percent": 10, "min_valid_area_percent": 75}
+    }
+    config_path.write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match="subdomain leaf with its own SCF update weights"):
+        data_module.optical_update_map_fields(load_static_context(project_dir), pd.Timestamp("2023-01-02"))
+
     recipes = generated_module.generated_da_map_recipes(project_dir)
 
     assert recipes[0].layout.nrows == 4
@@ -1873,6 +1882,65 @@ def test_generated_da_event_status_overlay_ignores_non_generated_maps(
         plt.close(fig)
 
     assert calls == 0
+
+
+def test_optical_update_panels_share_acquisition_fields_and_primary_reference_mask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openamundsen_da.benchmark import optical_scores
+
+    setup_dir, project_dir = _build_project_fixture(tmp_path)
+    config_path = project_dir / "project_demo.yml"
+    config = yaml.safe_load(config_path.read_text())
+    config["data_assimilation"]["benchmark"] = {"optical_reference": {
+        "primary_fsc_percent": 10, "min_valid_area_percent": 75,
+        "sensitivity_fsc_percent": [50], "sensitivity_valid_area_percent": [100],
+    }}
+    config_path.write_text(yaml.safe_dump(config))
+    monkeypatch.setattr(generated_module, "_fraction_model_support_available", lambda _project_dir, var: False)
+    update = SimpleNamespace(event_date=pd.Timestamp("2023-01-02").date())
+    monkeypatch.setattr(data_module, "analysis_event_contexts", lambda *args, **kwargs: [update])
+    control = np.ones((4, 4))
+    control[1, 0] = np.nan
+
+    def matched_fields(*, setup_dir, project_dir, context):
+        assert context is update
+        return SimpleNamespace(source="matched_scene.tif", control=control, prior=control * 0.25, posterior=control * 0.75)
+
+    monkeypatch.setattr(optical_scores, "optical_update_fields", matched_fields)
+    field_calls = []
+    def reference_fields(**kwargs):
+        field_calls.append(kwargs)
+        return np.tile([9, 10, 99, np.nan], (4, 1)), np.tile([100, 75, 74, 100], (4, 1))
+
+    monkeypatch.setattr(data_module, "optical_reference_fields", reference_fields)
+    recipe = generated_module.generated_da_map_recipes(project_dir)[0]
+    panels = recipe.panels[:4]
+    assert [p.kind for p in panels] == ["optical_update"] * 4
+    assert [p.source for p in panels] == ["open_loop_binary", "prior_probability", "posterior_probability", "observed_binary"]
+    assert panels[3].title == "Observed binary snow cover"
+
+    context = load_static_context(project_dir)
+    cache = {}
+    fig, axes = plt.subplots(ncols=4)
+    try:
+        for index, (ax, panel) in enumerate(zip(axes, panels)):
+            artifact = render_module._render_observation_panel(
+                ax, panel=panel, context=context, extent=buffered_extent(context), label=None,
+                defaults=recipe.defaults, obs_cache={}, derived_cache=cache, figure_horizontal_default=True,
+            )
+            assert ax.get_title(loc="left") == panel.title
+            if index in (0, 3):
+                cax = artifact["mappable"].colorbar.ax
+                assert [tick.get_text() for tick in cax.get_xticklabels()] == ["snow-free", "snow"]
+            grid = artifact["mappable"].get_array()
+            assert np.ma.getmaskarray(grid)[0].tolist() == [False, False, True, True]
+            assert np.ma.getmaskarray(grid)[1, 0]
+            assert grid[0, :2].tolist() == [[1, 1], [25, 25], [75, 75], [0, 1]][index]
+        assert isinstance(artifact["mappable"].norm, matplotlib.colors.BoundaryNorm)
+    finally:
+        plt.close(fig)
+    assert field_calls == [{"setup_dir": setup_dir, "project_dir": project_dir, "source": "matched_scene.tif"}]
 
 
 def test_generated_da_map_recipes_use_probabilistic_scf_panels_when_fraction_support_exists(
@@ -2540,7 +2608,7 @@ def test_load_observation_uncertainty_scene_masks_invalid_observation_pixels(tmp
         setup_dir / "obs" / "snowcover" / "scf_cloud.tif",
         np.array(
             [
-                [20, 205, 40, 50],
+                [20, 205, 40.25, 50],
                 [20, 255, 40, 50],
                 [20, 20, 40, 50],
                 [20, 20, 40, 50],
@@ -2570,6 +2638,7 @@ def test_load_observation_uncertainty_scene_masks_invalid_observation_pixels(tmp
     assert scene.invalid_mask is not None
     assert scene.invalid_mask[0, 1]
     assert scene.invalid_mask[1, 1]
+    assert np.isnan(scene.array[0, 2])  # 40.25 is outside this discrete class list
     assert scene.array[0, 0] == 35.0
 
 
@@ -2577,6 +2646,7 @@ def test_load_observation_scene_reads_eurac_netcdf_uncertainty_variable(tmp_path
     setup_dir, project_dir = _build_project_fixture(tmp_path)
     project_yaml = project_dir / "project_demo.yml"
     cfg = _read_yaml_file(project_yaml)
+    cfg["obs"]["snowcover"]["classes"]["valid"] = list(range(101))
     cfg["data_assimilation"]["uncertainty"] = {
         "scf": {
             "enabled": True,
@@ -2603,6 +2673,7 @@ def test_load_observation_scene_reads_eurac_netcdf_uncertainty_variable(tmp_path
         date=pd.Timestamp("2023-01-03"),
     )
 
+    assert scene.array[0, 1] == 90.75
     assert scene.coverage_fraction == pytest.approx(14.0 / 16.0)
     assert np.isfinite(scene.array).sum() == 14
     assert scene.invalid_mask is not None

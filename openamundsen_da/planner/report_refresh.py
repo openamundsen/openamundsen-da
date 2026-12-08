@@ -29,7 +29,8 @@ def _description(row):
 
 def _reviewed_targets(report: ScheduleReport, name: str):
     exclusions = []
-    targets = generate_schedule(report.inventory, report.rules, name, report.withheld or [], exclusions=exclusions)
+    targets = generate_schedule(report.inventory, report.rules, name, report.withheld or [],
+                                exclusions=exclusions, timing=report.timing)
     rules = {
         (rule.variable, target.isoformat()): rule for rule in report.rules for target in target_dates(rule)
     }

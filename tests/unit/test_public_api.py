@@ -449,17 +449,21 @@ def test_run_project_finalizes_manifest_then_cleans_restart_states(
     assert (project_dir / "results" / "reports" / "project_report.pdf").read_bytes() == b"refreshed-pdf"
 
 
-def test_walk_run_binds_forcing_checkpoints_and_requires_them_before_cleanup(tmp_path, monkeypatch):
+@pytest.mark.parametrize("forcing_mode", ["random_walk", "forcing_persistence"])
+def test_evolving_run_binds_forcing_checkpoints_and_requires_them_before_cleanup(tmp_path, monkeypatch, forcing_mode):
     project = _write_public_project(tmp_path)
     config = project / "winter.yml"
-    config.write_text(config.read_text().replace("ensemble_size: 3", "ensemble_size: 1").replace(
-        "  prior_forcing:", """  random_walk:
+    forcing = """  random_walk:
     interval: model
     air_temperature: {std_24h: 0.1}
     dew_point: {std_24h: 0}
     precipitation: {std_24h: 0}
     shortwave: {std_24h: 0}
-  prior_forcing:""",
+"""
+    if forcing_mode == "forcing_persistence":
+        forcing = "  forcing_persistence: {precipitation: {decorrelation_hours: 24}}\n"
+    config.write_text(config.read_text().replace("ensemble_size: 3", "ensemble_size: 1").replace(
+        "  prior_forcing:", forcing + "  prior_forcing:",
     ))
     _mark_prepared(project)
     member = project / "steps/step_00_init/ensembles/prior/member_001"

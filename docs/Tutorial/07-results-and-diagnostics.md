@@ -39,6 +39,21 @@ Each assimilation step writes `assim/terrain_evidence.csv` with observation acce
 
 The weights overview shows a member-by-unit heatmap per event. Each dot in the ESS timeline represents one terrain unit. Station bands use the incoming weights of the unit containing the model output point. Snow-cover and wet-snow probability maps apply the corresponding prior or posterior weights at each cell. Each step’s `plots/forcing/terrain_forcing_prior.png` shows the corrections applied after meteorological interpolation.
 
+With `data_assimilation.benchmark.optical_reference` configured, inspect
+`optical_update_brier.csv` in the benchmark output directory. Each row gives
+the acquisition, matched model time, FSC and coverage thresholds, number of
+scored cells and raw prior, posterior and deterministic control Brier scores.
+The primary row uses the same binary satellite reference as the optical update
+map. Compare scores within a row. A smaller posterior score means a closer
+fit to that assimilated image. Use withheld images and a matched ensemble
+without assimilation to assess independent performance.
+
+After editing the reference thresholds, run `openamundsen-da render PROJECT_DIR`.
+A compact run retains the model fields needed for this comparison when optical
+verification was enabled for the run. The column `n_valid_cells_in_accepted_units`
+counts scored cells in units that accepted the observation. The `no_update`
+stream identifies acquisitions rejected throughout the domain.
+
 ROI scalar ensemble panels and fraction envelopes require a single weight for each whole-domain member. The semi-distributed renderer omits those panels and tables. Use terrain-unit satellite diagnostics and the spatial probability maps for local comparisons.
 
 ## 1. Read the log first

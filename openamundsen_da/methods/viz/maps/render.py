@@ -610,7 +610,7 @@ def _generated_da_event_variable(recipe: MapRecipe) -> str | None:
         if panel.variable:
             return str(panel.variable).strip().lower()
     panel_kinds = {str(panel.kind).strip().lower() for panel in recipe.panels}
-    if "fsc" in panel_kinds:
+    if panel_kinds & {"fsc", "optical_update"}:
         return "scf"
     if "wet_snow_line" in panel_kinds:
         return "wet_snow_line"

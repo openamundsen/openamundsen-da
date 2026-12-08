@@ -21,6 +21,7 @@ SUPPORTED_PANEL_KINDS = {
     "swe",
     "liquid_water_content",
     "fsc",
+    "optical_update",
     "wet_snow",
     "uncertainty",
     "wet_snow_line",
@@ -36,6 +37,7 @@ SUPPORTED_FSC_SOURCES = {
     "prior_probability",
     "posterior_probability",
 }
+SUPPORTED_OPTICAL_UPDATE_SOURCES = {"open_loop_binary", "prior_probability", "posterior_probability", "observed_binary"}
 SUPPORTED_WET_SNOW_SOURCES = {
     "open_loop",
     "ensemble_mean",
@@ -529,6 +531,10 @@ def _parse_panel(value: object, *, context: str) -> MapPanelSpec:
     elif panel.kind == "fsc":
         if panel.source is not None and panel.source not in SUPPORTED_FSC_SOURCES:
             supported = ", ".join(sorted(SUPPORTED_FSC_SOURCES))
+            raise ValueError(f"{context}.source must be one of: {supported}")
+    elif panel.kind == "optical_update":
+        if panel.source not in SUPPORTED_OPTICAL_UPDATE_SOURCES:
+            supported = ", ".join(sorted(SUPPORTED_OPTICAL_UPDATE_SOURCES))
             raise ValueError(f"{context}.source must be one of: {supported}")
     elif panel.kind == "wet_snow":
         if panel.source is not None and panel.source not in SUPPORTED_WET_SNOW_SOURCES:

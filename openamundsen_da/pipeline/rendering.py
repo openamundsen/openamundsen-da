@@ -15,6 +15,7 @@ from openamundsen_da.methods.viz.maps import project_maps_enabled, render_projec
 from openamundsen_da.methods.viz.plots.runner import render_project_plots
 from openamundsen_da.methods.viz.reports import build_project_collection_pdf
 from openamundsen_da.results import RenderResult, WorkflowStatus
+from openamundsen_da.util.retention import active_retention_generation
 
 
 RENDER_COMPLETION_MANIFEST = "render_completion_manifest.json"
@@ -86,7 +87,13 @@ def render_required_project_outputs(
     if project_maps_enabled(project_dir):
         render_project_maps(project_dir=project_dir, max_workers=max_workers)
     report = build_project_collection_pdf(project_dir=project_dir).resolve()
-    _record_render_completion(project_dir, report=report)
+    generation = active_retention_generation(project_dir)
+    if generation and generation[1] == "complete":
+        # Cleanup binds the original render evidence, including its checksum.
+        # An updated report or map must leave that evidence available for resume.
+        validate_render_completion(project_dir)
+    else:
+        _record_render_completion(project_dir, report=report)
     results_dir = project_dir / "results"
     return RenderResult(
         project_dir=project_dir,

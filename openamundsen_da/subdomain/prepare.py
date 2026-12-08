@@ -22,7 +22,8 @@ from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
-from openamundsen_da.configuration import validate_random_walk
+from openamundsen_da.configuration import validate_forcing_evolution
+from openamundsen_da.core.forcing_persistence import pf_forcing_mode
 from openamundsen_da.io.paths import (
     abspath_relative_to,
     find_plain_setup_yaml,
@@ -748,9 +749,10 @@ def prepare_subdomains(
         project_cfg = read_yaml_mapping(project_yaml, error_cls=ValueError, context="Project YAML root")
 
     da = project_cfg.get("data_assimilation") or {}
-    validate_random_walk(da, setup_cfg)
+    validate_forcing_evolution(da, setup_cfg)
     if "forcing_region_id" in da:
         raise ValueError("Subdomain preparation assigns forcing_region_id from each region ID")
+    regional_forcing = da.get("method", "particle_filter") == "particle_filter" and pf_forcing_mode(da)
 
     grid_buffer_m = float(grid_buffer_m if grid_buffer_m is not None else 0.0)
     station_buffer_m = float(station_buffer_m)
@@ -1047,7 +1049,7 @@ def prepare_subdomains(
         )
         sub_project_yaml = sub_setup_yaml if model_mode else _copy_project_dir(project_dir, project_out)
         if not model_mode:
-            if "random_walk" in da:
+            if regional_forcing:
                 leaf_cfg = {**project_cfg, "data_assimilation": {**da, "forcing_region_id": clean_id}}
                 sub_project_yaml.write_text(_to_yaml_text(leaf_cfg), encoding="utf-8")
             _copy_project_support_inputs(
