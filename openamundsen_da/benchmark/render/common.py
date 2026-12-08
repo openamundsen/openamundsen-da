@@ -7,6 +7,9 @@ from pathlib import Path
 from openamundsen_da.methods.viz.theme import da_variable_style as _da_variable_style
 
 
+STREAM_ORDER = ("assimilation_fit", "semi_independent", "independent", "withheld", "unused", "unknown")
+
+
 VARIABLE_STYLES = {
     "scf": {
         **_da_variable_style("scf"),

@@ -128,6 +128,7 @@ Current coverage areas include:
 - setup skeleton behavior
 - statistics helper functions
 - assimilation requirement validation prechecks
+- station participation in benchmark cases, tables and plots, including deliberate holdouts, transferred updates and incomplete legacy diagnostics
 - terrain-unit station selection, exact-time NetCDF and GeoTIFF forecasts, likelihood tapering and ESS-based selection from carried particle weights
 
 Runner command wrapper: `scripts/ci/run_unit_tests.sh`
@@ -158,6 +159,7 @@ not published.
   - setup skeleton basics
   - statistics helpers
   - assimilation requirement validation prechecks
+- station participation in benchmark cases, tables and plots, including deliberate holdouts, transferred updates and incomplete legacy diagnostics
 - Integration project behavior:
   - full `examples/rofental` orchestration on a temp clone
   - station HS, SCF, and wet-snow assimilation events from the shipped example
@@ -203,6 +205,7 @@ Validation focuses on:
   - forcing plots, setup result plots, setup ESS timeline, setup weights overview, numbered setup weights continuation pages when present, and assimilation plots
   - benchmark outputs under `results/benchmark/` and the headline skill figure `results/plots/assim/scores/performance_scores.png`
 - project maps under `results/maps/` when `maps.yml` is present
+  - update summaries with paired raw CRPS, pair count and CRPSS relative to prior
   - shipped semi-independent benchmark view for `station_swe`
   - persistent point outputs (`point_*.csv`)
   - compact data assimilation grid output (`results/grids/da_output_grids.nc`) with expected compressed integer storage encodings for DA-owned snow grids

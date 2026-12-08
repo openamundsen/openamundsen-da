@@ -106,6 +106,8 @@ def _representation_case_row(
         "z_error": z_error,
         "z_sq_error": z_sq_error,
         "crps": crps,
+        "prior_case_crps": np.nan,
+        "crpss_vs_prior": np.nan,
         "pit": pit,
         "n_members": int(arr.size),
     }
@@ -152,24 +154,24 @@ def build_case_scores(raw_cases: Sequence[RawBenchmarkCase]) -> pd.DataFrame:
             raise ValueError("Analysis benchmark case missing prior_weights")
         if raw_case.posterior_values is None or raw_case.posterior_weights is None:
             raise ValueError("Analysis benchmark case missing posterior values or weights")
-        rows.append(
-            _representation_case_row(
-                raw_case=raw_case,
-                representation="prior",
-                values=raw_case.prior_values,
-                weights=raw_case.prior_weights,
-                ensemble_kind="weighted_ensemble",
-            )
+        prior = _representation_case_row(
+            raw_case=raw_case,
+            representation="prior",
+            values=raw_case.prior_values,
+            weights=raw_case.prior_weights,
+            ensemble_kind="weighted_ensemble",
         )
-        rows.append(
-            _representation_case_row(
-                raw_case=raw_case,
-                representation="posterior",
-                values=raw_case.posterior_values,
-                weights=raw_case.posterior_weights,
-                ensemble_kind="weighted_ensemble",
-            )
+        posterior = _representation_case_row(
+            raw_case=raw_case,
+            representation="posterior",
+            values=raw_case.posterior_values,
+            weights=raw_case.posterior_weights,
+            ensemble_kind="weighted_ensemble",
         )
+        posterior["prior_case_crps"] = prior["crps"]
+        if prior["crps"] > 0:
+            posterior["crpss_vs_prior"] = 1.0 - posterior["crps"] / prior["crps"]
+        rows.extend((prior, posterior))
     if not rows:
         return pd.DataFrame(
             columns=[
@@ -194,6 +196,8 @@ def build_case_scores(raw_cases: Sequence[RawBenchmarkCase]) -> pd.DataFrame:
                 "z_error",
                 "z_sq_error",
                 "crps",
+                "prior_case_crps",
+                "crpss_vs_prior",
                 "pit",
                 "n_members",
                 "q05",

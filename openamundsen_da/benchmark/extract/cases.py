@@ -7,9 +7,11 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Iterable
 
+import numpy as np
 import pandas as pd
 from loguru import logger
 
+from openamundsen_da.benchmark.extract.station_roles import StationRoles
 from openamundsen_da.core.env import _read_yaml_file
 from openamundsen_da.io.paths import find_project_yaml, list_member_dirs, list_steps_sorted, read_step_config
 from openamundsen_da.util.terrain_weights import uses_terrain_weights, unit_weight_table
@@ -20,7 +22,7 @@ from openamundsen_da.methods.viz.fraction_series import (
 )
 from openamundsen_da.observer.fraction_obs import resolve_obs_product_tag
 from openamundsen_da.observer.summary_paths import resolve_fraction_summary_path
-from openamundsen_da.util.da_events import load_assimilation_events
+from openamundsen_da.util.da_events import AssimilationEvent, load_assimilation_events, load_assimilation_schedule
 from openamundsen_da.util.da_observables import weights_csv_name
 from openamundsen_da.util.observation_time import (
     ModelClockConfig,
@@ -28,6 +30,7 @@ from openamundsen_da.util.observation_time import (
     SeriesTimeUnavailableError,
     load_model_clock_config,
     match_series_value_to_model_time,
+    model_timezone,
 )
 from openamundsen_da.util.station_da import (
     is_station_variable,
@@ -188,27 +191,28 @@ def step_windows(project_dir: Path) -> list[StepWindow]:
 
 
 def event_dates_by_variable(project_dir: Path) -> dict[str, set[date]]:
+    return _event_dates(load_assimilation_events(project_dir))
+
+
+def _event_dates(events: Iterable[AssimilationEvent]) -> dict[str, set[date]]:
     out: dict[str, set[date]] = {}
-    for ev in load_assimilation_events(project_dir):
+    for ev in events:
         out.setdefault(normalize_benchmark_variable(ev.variable), set()).add(ev.date)
     return out
 
 
-def _first_event_date_by_variable(project_dir: Path) -> dict[str, date]:
-    first_dates: dict[str, date] = {}
-    for variable, dates in event_dates_by_variable(project_dir).items():
-        if dates:
-            first_dates[variable] = min(dates)
-    return first_dates
-
-
 def analysis_event_contexts(project_dir: Path, *, variables: Iterable[str] | None = None) -> list[AnalysisEventContext]:
+    return _event_contexts(project_dir, load_assimilation_events(project_dir), variables=variables)
+
+
+def _event_contexts(
+    project_dir: Path, events: list[AssimilationEvent], *, variables: Iterable[str] | None = None,
+) -> list[AnalysisEventContext]:
     selected = None
     if variables is not None:
         selected = {normalize_benchmark_variable(v) for v in variables}
 
     steps = list_steps_sorted(project_dir)
-    events = load_assimilation_events(project_dir)
     contexts: list[AnalysisEventContext] = []
     for idx, ev in enumerate(events[: min(len(events), len(steps))]):
         if selected is not None and normalize_benchmark_variable(ev.variable) not in selected:
@@ -229,6 +233,18 @@ def analysis_event_contexts(project_dir: Path, *, variables: Iterable[str] | Non
             )
         )
     return contexts
+
+
+def _station_roles(
+    contexts: list[AnalysisEventContext], reservations: list[dict], selected: set[str],
+    model_clock: ModelClockConfig, spatial: bool,
+) -> StationRoles:
+    roles = StationRoles(model_timezone(model_clock.timezone))
+    roles.add_reservations(reservations)
+    for context in contexts:
+        if context.variable in selected and is_station_variable(context.variable):
+            roles.add_event(context, spatial=spatial)
+    return roles
 
 
 def _has_active_station_link(variable: str, *, obs_date: date, first_event_dates: dict[str, date]) -> bool:
@@ -275,9 +291,13 @@ def _series_from_open_loop_df(df: pd.DataFrame | None, value_col: str) -> pd.Ser
     return None if series.empty else series
 
 
-def _series_exact_value(series: pd.Series | None, timestamp: pd.Timestamp) -> float | None:
+def _series_exact_value(series: pd.Series | None, timestamp: pd.Timestamp, *, zone=None) -> float | None:
     if series is None:
         return None
+    if zone is not None and (timestamp.tz is not None or series.index.tz is not None):
+        stamp = timestamp.tz_localize(zone) if timestamp.tz is None else timestamp
+        timestamp = (stamp.tz_convert(zone).tz_localize(None) if series.index.tz is None
+                     else stamp.tz_convert(series.index.tz))
     try:
         value = series.loc[timestamp]
     except KeyError:
@@ -315,11 +335,6 @@ def _matched_series_value(
     return matched
 
 
-def _filter_series_to_window(series: pd.Series, *, start_date: date, end_date: date) -> pd.Series:
-    mask = (series.index.date >= start_date) & (series.index.date <= end_date)
-    return series.loc[mask]
-
-
 def _fraction_summary_rows(
     *,
     setup_dir: Path,
@@ -353,6 +368,7 @@ def _station_observation_series(
     variable: str,
     start_date: date,
     end_date: date,
+    zone,
 ) -> dict[str, pd.Series]:
     spec = station_variable_spec(variable)
     station_cfg = load_station_assimilation_config(setup_dir, project_dir)
@@ -367,10 +383,9 @@ def _station_observation_series(
             df = read_timeseries_csv(csv_path, "time", [spec.obs_column])
         except Exception:
             df = read_timeseries_csv(csv_path, "date", [spec.obs_column])
-        series = df[spec.obs_column].dropna()
-        if series.empty:
-            continue
-        series = _filter_series_to_window(series, start_date=start_date, end_date=end_date)
+        series = df[spec.obs_column]
+        dates = series.index.date if series.index.tz is None else series.index.tz_convert(zone).date
+        series = series[np.isfinite(series) & (series >= 0) & (dates >= start_date) & (dates <= end_date)]
         if not series.empty:
             out[station_id] = series
     return out
@@ -403,10 +418,10 @@ def _named_member_series_for_variable(
     return load_named_member_series(project_dir, f"point_{station_id}.csv", spec.model_value_col)
 
 
-def _member_values_exact(named_series: dict[str, pd.Series], timestamp: pd.Timestamp) -> dict[str, float]:
+def _member_values_exact(named_series: dict[str, pd.Series], timestamp: pd.Timestamp, *, zone=None) -> dict[str, float]:
     values: dict[str, float] = {}
     for member_id, series in named_series.items():
-        value = _series_exact_value(series, timestamp)
+        value = _series_exact_value(series, timestamp, zone=zone)
         if value is not None:
             values[member_id] = value
     return values
@@ -611,15 +626,23 @@ def extract_continuous_cases(
 ) -> list[RawBenchmarkCase]:
     start_date, end_date = project_window(project_dir)
     windows = step_windows(project_dir)
-    events_by_var = event_dates_by_variable(project_dir)
-    first_event_dates = _first_event_date_by_variable(project_dir)
+    events, reservations = load_assimilation_schedule(project_dir)
+    events_by_var = _event_dates(events)
+    first_event_dates = {var: min(dates) for var, dates in events_by_var.items()}
     out: list[RawBenchmarkCase] = []
     station_sigma_context = None
     spatial = uses_terrain_weights(project_dir)
     station_units = None
     terrain_priors = {}
 
-    for variable in sorted({benchmark_variable_spec(v).variable for v in variables}):
+    selected = {benchmark_variable_spec(v).variable for v in variables}
+    roles = None
+    if any(is_station_variable(var) for var in selected):
+        roles = _station_roles(
+            _event_contexts(project_dir, events, variables=selected), reservations, selected,
+            load_model_clock_config(setup_dir), spatial,
+        )
+    for variable in sorted(selected):
         spec = benchmark_variable_spec(variable)
         if spec.kind == "fraction":
             if spatial:
@@ -684,6 +707,7 @@ def extract_continuous_cases(
             variable=variable,
             start_date=start_date,
             end_date=end_date,
+            zone=roles.zone,
         )
         if not obs_series_by_station:
             logger.warning("Skipping continuous benchmark for {}: no station observations found", variable)
@@ -700,12 +724,13 @@ def extract_continuous_cases(
                 continue
             for timestamp, obs_value in obs_series.items():
                 timestamp = pd.Timestamp(timestamp)
-                open_loop_value = _series_exact_value(open_loop_series, timestamp)
-                member_values = _member_values_exact(named_series, timestamp)
+                model_time = timestamp if timestamp.tz is None else timestamp.tz_convert(roles.zone).tz_localize(None)
+                open_loop_value = _series_exact_value(open_loop_series, timestamp, zone=roles.zone)
+                member_values = _member_values_exact(named_series, timestamp, zone=roles.zone)
                 if open_loop_value is None or not member_values:
                     continue
                 ordered_member_ids = sorted(member_values)
-                step_name = _match_step_name(timestamp, windows)
+                step_name = _match_step_name(model_time, windows)
                 if step_name is None:
                     raise ValueError(f"Could not match benchmark timestamp {timestamp} to a PF step")
                 if spatial:
@@ -721,13 +746,12 @@ def extract_continuous_cases(
                     RawBenchmarkCase(
                         score_set="continuous",
                         variable=variable,
-                        stream=_obs_stream(
-                            variable,
-                            timestamp,
-                            events_by_var,
-                            first_event_dates=first_event_dates,
+                        stream=roles.stream(
+                            variable, station_id, timestamp, (timestamp,), (float(obs_value),),
+                            float(obs_value), model_time.date(),
+                            _obs_stream(variable, model_time, events_by_var, first_event_dates=first_event_dates),
                         ),
-                        timestamp=timestamp,
+                        timestamp=model_time,
                         obs_id=station_id,
                         step_name=step_name,
                         obs_value=float(obs_value),
@@ -770,10 +794,13 @@ def extract_analysis_cases(
     members_cache: dict[tuple[str, str | None], dict[str, pd.Series]] = {}
     station_sigma_context = None
 
-    events_by_var = event_dates_by_variable(project_dir)
-    first_event_dates = _first_event_date_by_variable(project_dir)
+    events, reservations = load_assimilation_schedule(project_dir)
+    events_by_var = _event_dates(events)
+    first_event_dates = {var: min(dates) for var, dates in events_by_var.items()}
 
-    for ctx in analysis_event_contexts(project_dir):
+    contexts = _event_contexts(project_dir, events)
+    roles = _station_roles(contexts, reservations, selected, model_clock, spatial)
+    for ctx in contexts:
         if not (start_date <= ctx.event_date <= end_date):
             continue
         if spatial:
@@ -933,12 +960,15 @@ def extract_analysis_cases(
                 continue
 
             if benchmark_variable not in station_obs_cache:
+                # The likelihood can use bracketing readings outside the project dates.
+                margin = (model_clock.timestep / 2).ceil("D").to_pytimedelta()
                 station_obs_cache[benchmark_variable] = _station_observation_series(
                     setup_dir=setup_dir,
                     project_dir=project_dir,
                     variable=benchmark_variable,
-                    start_date=start_date,
-                    end_date=end_date,
+                    start_date=start_date - margin,
+                    end_date=end_date + margin,
+                    zone=roles.zone,
                 )
             for station_id, obs_series in sorted(station_obs_cache[benchmark_variable].items()):
                 if spatial:
@@ -1018,18 +1048,21 @@ def extract_analysis_cases(
                     variable=benchmark_variable,
                     timestamp=obs_time,
                 )
-                stream = _obs_stream(
-                    benchmark_variable,
-                    obs_time,
-                    events_by_var,
-                    first_event_dates=first_event_dates,
+                local_time = obs_time if obs_time.tz is None else obs_time.tz_convert(roles.zone).tz_localize(None)
+                stream_time = event_time if ctx.variable == benchmark_variable else local_time
+                fallback = _obs_stream(
+                    benchmark_variable, stream_time, events_by_var, first_event_dates=first_event_dates,
+                )
+                stream = roles.stream(
+                    benchmark_variable, station_id, obs_time, obs_match.source_times, obs_match.source_values,
+                    obs_value, stream_time.date(), fallback,
                 )
                 out.append(
                     RawBenchmarkCase(
                         score_set="analysis",
                         variable=benchmark_variable,
                         stream=stream,
-                        timestamp=obs_time,
+                        timestamp=local_time,
                         obs_id=station_id,
                         step_name=ctx.step_name,
                         obs_value=float(obs_value),

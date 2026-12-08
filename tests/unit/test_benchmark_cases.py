@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from ruamel.yaml import YAML
 
 from openamundsen_da.benchmark.cases import analysis_event_contexts, event_dates_by_variable, extract_analysis_cases, extract_continuous_cases
 from openamundsen_da.benchmark.metrics import build_case_scores
@@ -12,7 +13,10 @@ from openamundsen_da.benchmark.extract.cases import (
     _member_values_at_model_time,
     _prior_weights_for_members,
 )
-from openamundsen_da.methods.pf.weights import initialize_prior_weights, write_prior_weights
+from openamundsen_da.benchmark.pipeline.core import run_project_benchmark
+from openamundsen_da.methods.pf.assimilate_station import assimilate_station_hs_for_date
+from openamundsen_da.methods.pf.weights import combine_event_weights, initialize_prior_weights, write_prior_weights
+from openamundsen_da.methods.viz.plots.benchmark.core import build_event_skill_plot_data
 from openamundsen_da.observer.summary_paths import record_fraction_summary_path
 from openamundsen_da.util.observation_time import ModelClockConfig
 
@@ -278,7 +282,7 @@ def test_extract_continuous_cases_supports_all_benchmark_families(tmp_path: Path
     assert by_key[("wet_snow", "2023-01-03 00:00:00", "roi")].stream == "independent"
     assert by_key[("wet_snow_line", "2023-01-03 00:00:00", "roi")].stream == "independent"
     assert by_key[("wet_snow_line", "2023-01-03 00:00:00", "roi")].obs_value == 2400.0
-    assert by_key[("station_hs", "2023-01-02 00:00:00", "station_a")].stream == "assimilation_fit"
+    assert by_key[("station_hs", "2023-01-02 00:00:00", "station_a")].stream == "unknown"
     assert by_key[("station_hs", "2023-01-03 00:00:00", "station_a")].stream == "semi_independent"
     assert by_key[("station_swe", "2023-01-02 00:00:00", "station_b")].stream == "semi_independent"
     assert by_key[("station_swe", "2023-01-03 00:00:00", "station_b")].stream == "semi_independent"
@@ -337,6 +341,84 @@ def test_extract_continuous_cases_respects_station_benchmark_role(tmp_path: Path
     assert {case.obs_id for case in cases} == {"station_a"}
 
 
+@pytest.mark.parametrize(
+    ("evidence_format", "second_role"),
+    [("current", "unused"), ("current", "withheld"), ("legacy_diagnostics", "unused"), ("weights_only", "unknown")],
+)
+def test_station_score_streams_follow_readings_used_in_the_update(
+    tmp_path: Path, evidence_format: str, second_role: str,
+) -> None:
+    setup_dir, project_dir = _setup_basic_project(
+        tmp_path, events_yaml="""
+            - date: '2023-01-02'
+              variable: station_hs
+              station_ids: station_a
+        """,
+    )
+    if second_role == "withheld":
+        path = project_dir / "project_2022_2023.yml"
+        yaml = YAML()
+        config = yaml.load(path)
+        # Midnight local time falls on the preceding UTC date.
+        config["data_assimilation"]["observation_planner"] = {"withheld": "withheld.csv"}
+        _write_series_csv(project_dir / "withheld.csv", [
+            {"date": "2023-01-02", "variable": "station_hs", "station_ids": "station_b",
+             "observation_time": "2023-01-01T23:00:00Z"},
+        ])
+        yaml.dump(config, path)
+
+    stations = setup_dir / "obs/stations"
+    step = project_dir / "steps/step_00_init"
+    times = [pd.Timestamp("2023-01-02 00:00"), pd.Timestamp("2023-01-02 03:00")]
+    # Also exercise a station file on the UTC clock against local, naive model outputs.
+    station_times = ([t.tz_localize("Etc/GMT-1").tz_convert("UTC") for t in times]
+                     if second_role == "withheld" else times)
+    for station, observation in [("station_a", 1.0), ("station_b", 2.0)]:
+        _write_series_csv(stations / f"{station}.csv", [{"time": t, "snow_depth": observation} for t in station_times])
+        for member, depth in [("open_loop", 0.8), ("member_001", 0.9), ("member_002", 1.2)]:
+            model_csv = step / "ensembles/prior" / member / "results" / f"point_{station}.csv"
+            _write_series_csv(model_csv, [{"time": t, "snow_depth": depth} for t in times])
+    _write_series_csv(stations / "stations_da_metadata.csv", [
+        {"station_id": s, "hs_sigma_abs_min": 0.1, "station_uncertainty_pct": 10} for s in ("station_a", "station_b")
+    ])
+    result = assimilate_station_hs_for_date(
+        setup_dir=setup_dir, step_dir=step, ensemble="prior", date=times[0], station_ids=("station_a",),
+    )
+    weights = combine_event_weights(result.weights, step_dir=step)
+    diagnostics = result.diagnostics
+    if evidence_format == "legacy_diagnostics":
+        # Archived domain runs report contributor counts and per-station likelihoods.
+        weights = weights.drop(columns=["accepted", "source"])
+        diagnostics = diagnostics.drop(columns="obs_source_times")
+    if evidence_format == "weights_only":
+        weights = weights[["member_id", "prior_weight", "weight"]]
+    else:
+        diagnostics.to_csv(step / "assim/station_diagnostics_station_hs_20230102.csv", index=False)
+    weights.to_csv(step / "assim/weights_station_hs_20230102.csv", index=False)
+
+    outputs = run_project_benchmark(project_dir=project_dir, variables=["station_hs"], plots=False)
+    fit_role = "unknown" if second_role == "unknown" else "assimilation_fit"
+    expected = {"station_a": fit_role, "station_b": second_role}
+    for key in ["analysis_cases", "continuous_cases"]:
+        cases = pd.read_csv(outputs[key], parse_dates=["timestamp"])
+        roles = cases[["timestamp", "obs_id", "stream"]].drop_duplicates()
+        assert roles.set_index("timestamp").loc[times[0]].set_index("obs_id").stream.to_dict() == expected
+        if key == "continuous_cases":
+            later_roles = roles.set_index("timestamp").loc[times[1]].set_index("obs_id").stream.to_dict()
+            assert later_roles == {
+                "station_a": "unused" if evidence_format == "current" else "unknown",
+                "station_b": "unknown" if evidence_format == "weights_only" else "unused",
+            }
+
+    expected_counts = pd.Series(list(expected.values())).value_counts().to_dict()
+    for key in ["event_scores", "project_scores"]:
+        scores = pd.read_csv(outputs[key]).query("score_set == 'analysis' and representation == 'posterior'")
+        assert scores.set_index("stream").n_crps_pairs.to_dict() == expected_counts
+    assert set(pd.read_csv(outputs["update_summary"]).stream) == set(expected.values())
+    points = build_event_skill_plot_data(pd.read_csv(outputs["event_scores"]), project_dir=project_dir)
+    assert set(points.loc[points.point_type == "posterior", "stream"]) == set(expected.values())
+
+
 def test_extract_analysis_cases_uses_weighted_station_posterior(tmp_path: Path) -> None:
     setup_dir, project_dir = _setup_basic_project(
         tmp_path,
@@ -364,7 +446,7 @@ def test_extract_analysis_cases_uses_weighted_station_posterior(tmp_path: Path) 
     assert len(cases) == 1
     case = cases[0]
     assert case.variable == "station_hs"
-    assert case.stream == "assimilation_fit"
+    assert case.stream == "unknown"
     assert case.obs_id == "station_a"
     assert case.timestamp == pd.Timestamp("2023-01-02 00:00:00")
     assert case.prior_values == (1.0, 1.2)
@@ -377,9 +459,12 @@ def test_extract_analysis_cases_uses_weighted_station_posterior(tmp_path: Path) 
     assert float(posterior["pred_mean"]) == 1.15
 
 
+@pytest.mark.parametrize(("record_sources", "expected_stream"), [(True, "assimilation_fit"), (False, "unknown")])
 def test_extract_analysis_cases_interpolates_symmetric_station_tie(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    record_sources: bool,
+    expected_stream: str,
 ) -> None:
     setup_dir, project_dir = _setup_basic_project(
         tmp_path,
@@ -394,15 +479,20 @@ def test_extract_analysis_cases_interpolates_symmetric_station_tie(
         [
             {"time": "2023-01-01 23:00:00", "snow_depth": 1.0},
             {"time": "2023-01-02 01:00:00", "snow_depth": 3.0},
+            {"time": "2023-01-02 00:00:00", "snow_depth": -1.0},
+            {"time": "2023-01-02 00:15:00", "snow_depth": float("inf")},
         ],
     )
-    _write_series_csv(
-        project_dir / "steps" / "step_00_init" / "assim" / "weights_station_hs_20230102.csv",
-        [
-            {"member_id": "member_001", "prior_weight": 0.5, "weight": 0.25},
-            {"member_id": "member_002", "prior_weight": 0.5, "weight": 0.75},
-        ],
+    step = project_dir / "steps/step_00_init"
+    result = assimilate_station_hs_for_date(
+        setup_dir=setup_dir, step_dir=step, ensemble="prior", date=pd.Timestamp("2023-01-02"),
     )
+    weights = combine_event_weights(result.weights, step_dir=step)
+    weights.to_csv(step / "assim/weights_station_hs_20230102.csv", index=False)
+    diagnostics = result.diagnostics
+    if not record_sources:
+        diagnostics = diagnostics.drop(columns="obs_source_times")
+    diagnostics.to_csv(step / "assim/station_diagnostics_station_hs_20230102.csv", index=False)
     logged: list[tuple[object, ...]] = []
     monkeypatch.setattr(
         "openamundsen_da.benchmark.extract.cases.logger.info",
@@ -417,10 +507,40 @@ def test_extract_analysis_cases_interpolates_symmetric_station_tie(
 
     assert len(cases) == 1
     assert cases[0].obs_value == 2.0
+    assert cases[0].stream == expected_stream
     assert cases[0].sigma_base == pytest.approx(((2.0 * 0.12) ** 2 + 0.15 ** 2) ** 0.5)
     assert len(logged) == 1
     assert "Interpolated benchmark station {} {}" in str(logged[0][0])
     assert logged[0][1:3] == ("station_a", "station_hs")
+
+
+def test_changed_interpolation_sources_are_not_reported_as_fit(tmp_path: Path) -> None:
+    setup, project = _setup_basic_project(tmp_path, events_yaml="""
+            - date: '2023-01-02'
+              variable: station_hs
+    """)
+    _write_station_benchmark_inputs(project, setup)
+    step = project / "steps/step_00_init"
+    times = pd.DatetimeIndex(["2023-01-01 23:00", "2023-01-02 00:00", "2023-01-02 01:00"])
+    station_csv = setup / "obs/stations/station_a.csv"
+    for member in ("open_loop", "member_001", "member_002"):
+        point = step / "ensembles/prior" / member / "results/point_station_a.csv"
+        _write_series_csv(point, [{"time": stamp, "snow_depth": 2.0} for stamp in times])
+    _write_series_csv(station_csv, [{"time": times[0], "snow_depth": 1.0}, {"time": times[2], "snow_depth": 3.0}])
+    result = assimilate_station_hs_for_date(setup_dir=setup, step_dir=step, ensemble="prior", date=times[1])
+    combine_event_weights(result.weights, step_dir=step).to_csv(step / "assim/weights_station_hs_20230102.csv", index=False)
+    diagnostics = step / "assim/station_diagnostics_station_hs_20230102.csv"
+    result.diagnostics.to_csv(diagnostics, index=False)
+    args = dict(setup_dir=setup, project_dir=project, variables=("station_hs",))
+    assert [case.stream for case in extract_continuous_cases(**args)] == ["assimilation_fit", "assimilation_fit"]
+    result.diagnostics.drop(columns="obs_source_values").to_csv(diagnostics, index=False)
+    assert [case.stream for case in extract_continuous_cases(**args)] == ["unknown", "unknown"]
+
+    # A corrected pair can keep exactly the same midpoint and mean.
+    result.diagnostics.to_csv(diagnostics, index=False)
+    _write_series_csv(station_csv, [{"time": times[0], "snow_depth": 0.5}, {"time": times[2], "snow_depth": 3.5}])
+    assert [case.stream for case in extract_continuous_cases(**args)] == ["unknown", "unknown"]
+    assert [case.stream for case in extract_analysis_cases(**args)] == ["unknown"]
 
 
 def test_extract_analysis_cases_rejects_station_observation_outside_half_timestep(
@@ -504,7 +624,7 @@ def test_extract_analysis_cases_include_transfer_streams_on_da_dates(tmp_path: P
     )
 
     case_lookup = {(case.variable, case.stream, str(case.timestamp), case.obs_id): case for case in cases}
-    assert ("station_hs", "assimilation_fit", "2023-01-02 00:00:00", "station_a") in case_lookup
+    assert ("station_hs", "unknown", "2023-01-02 00:00:00", "station_a") in case_lookup
     assert ("station_swe", "semi_independent", "2023-01-02 00:00:00", "station_b") in case_lookup
     assert ("scf", "independent", "2023-01-02 00:00:00", "roi") in case_lookup
     assert ("station_hs", "semi_independent", "2023-01-03 00:00:00", "station_a") in case_lookup
@@ -545,7 +665,7 @@ def test_extract_analysis_cases_skips_wet_snow_line_transfer_with_missing_weight
 
     case_lookup = {(case.variable, case.stream, str(case.timestamp), case.obs_id): case for case in cases}
     assert ("wet_snow_line", "independent", "2023-01-03 00:00:00", "roi") not in case_lookup
-    assert ("station_hs", "assimilation_fit", "2023-01-03 00:00:00", "station_a") in case_lookup
+    assert ("station_hs", "unknown", "2023-01-03 00:00:00", "station_a") in case_lookup
 
 
 def test_extract_analysis_cases_skip_transfer_rows_without_same_day_observation(tmp_path: Path) -> None:
