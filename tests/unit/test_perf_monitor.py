@@ -713,5 +713,8 @@ def test_selected_cpu_plot_omits_unavailable_pressure_and_keeps_history(tmp_path
     assert labels == ["Process CPU [%]", "System RAM [%]", "Project size [GB]"]
     assert figure.axes[0].lines[0].get_ydata().tolist() == [None, 80, 90]
     assert "Process CPU utilization" in [text.get_text() for text in figure.texts]
+    from matplotlib.dates import date2num
+
+    assert figure.axes[0].get_xlim() == pytest.approx((date2num(hours[0]), date2num(hours[-1])))
     figure.canvas.draw()
     assert figure.bbox.contains(legend.get_window_extent().x1, legend.get_window_extent().y0)

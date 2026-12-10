@@ -1166,6 +1166,8 @@ def _render_plot(
         top=(footer_height + (0.78 if temperature_hours_summary is not None else 0.86) * height) / full_height,
         bottom=(footer_height + 0.27 * height) / full_height,
     )
+    if timestamps[0] < timestamps[-1]:
+        ax1.set_xlim(timestamps[0], timestamps[-1])
     _show_every_second_time_label(ax1)
     if ax3 is not None and equivalents_axis is None:
         _layout_performance_right_axes(fig, ax1, ax2, ax3)
