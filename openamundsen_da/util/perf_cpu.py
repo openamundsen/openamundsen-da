@@ -40,16 +40,17 @@ def cpu_quota(directory: Path | None) -> float | None:
     return quota if found else None
 
 
-def cpu_pressure_some_avg10(directory: Path | None) -> float | None:
-    """Read Linux PSI for the current cgroup, if exposed."""
+def cpu_pressure_some(directory: Path | None) -> tuple[float | None, float | None]:
+    """Read the 10- and 60-second Linux CPU pressure averages."""
     if directory is not None:
         try:
             for line in (directory / "cpu.pressure").read_text().splitlines():
                 if line.startswith("some "):
-                    return float(line.split()[1].split("=")[1])
-        except (OSError, ValueError, IndexError):
+                    fields = dict(item.split("=", 1) for item in line.split()[1:])
+                    return float(fields["avg10"]), float(fields["avg60"])
+        except (OSError, ValueError, KeyError):
             pass
-    return None
+    return None, None
 
 
 class ProcessCpuSampler:

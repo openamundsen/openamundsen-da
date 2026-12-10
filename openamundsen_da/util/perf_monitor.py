@@ -61,7 +61,9 @@ PERF_PLOT_COLORS = {
 
 
 DEFAULT_METRICS = ("host-cpu", "ram", "project-size", "temperature")
-CPU_FIELDS = ("process_cpu_percent", "process_cpu_equivalents", "cpu_pressure_some_avg10")
+CPU_FIELDS = (
+    "process_cpu_percent", "process_cpu_equivalents", "cpu_pressure_some_avg10", "cpu_pressure_some_avg60",
+)
 METRIC_GUIDE = {
     "model-cpu": (
         "Process CPU utilization",
@@ -70,7 +72,7 @@ METRIC_GUIDE = {
     ),
     "cpu-wait": (
         "CPU pressure",
-        "(Linux PSI some avg10) measures scheduling delay for tasks ready to run. High utilization "
+        "(Linux PSI some avg60) measures scheduling delay for tasks ready to run. High utilization "
         "with low pressure indicates little delay. Sustained pressure can favor fewer workers or a larger CPU allocation.",
     ),
     "host-cpu": (
@@ -216,7 +218,7 @@ def _monitor_loop(cfg: PerfMonitorConfig, out_dir: Path, stop_event: Event) -> N
     cpu_temp_crit_c = _cpu_history(history, "cpu_temp_crit_c")
     cpu_columns = {field: _cpu_history(history, field) for field in CPU_FIELDS}
     metrics = cfg.metrics or DEFAULT_METRICS
-    from openamundsen_da.util.perf_cpu import ProcessCpuSampler, cgroup_v2, cpu_pressure_some_avg10
+    from openamundsen_da.util.perf_cpu import ProcessCpuSampler, cgroup_v2, cpu_pressure_some
 
     sampler = ProcessCpuSampler() if "model-cpu" in metrics else None
     pressure_group = cgroup_v2() if "cpu-wait" in metrics else None
@@ -288,7 +290,7 @@ def _monitor_loop(cfg: PerfMonitorConfig, out_dir: Path, stop_event: Event) -> N
         cpu_temp_c.append(thermal_sample.temp_c)
         cpu_temp_crit_c.append(thermal_sample.crit_c)
         equivalents, process_percent = sampler.sample() if sampler else (None, None)
-        new_cpu_values = (process_percent, equivalents, cpu_pressure_some_avg10(pressure_group))
+        new_cpu_values = (process_percent, equivalents, *cpu_pressure_some(pressure_group))
         for field, value in zip(CPU_FIELDS, new_cpu_values):
             cpu_columns[field].append(value)
 
@@ -756,7 +758,7 @@ def _append_csv_row(
     cpu_temp_source: str = "unavailable",
     cpu_temp_crit_c: float | None = None,
     thermal_sample_ok: bool = False,
-    extra_cpu: tuple[float | None, ...] = (None, None, None),
+    extra_cpu: tuple[float | None, ...] = (None, None, None, None),
 ) -> None:
     legacy_header = (
         "timestamp,cpu_total_pct,mem_used_pct,mem_used_gb,mem_total_gb,"
@@ -764,20 +766,23 @@ def _append_csv_row(
         "disk_project_used_gb,cpu_temp_c,cpu_temp_source,cpu_temp_crit_c,thermal_sample_ok"
     )
     header = legacy_header + "," + ",".join(CPU_FIELDS)
+    previous_header = legacy_header + "," + ",".join(CPU_FIELDS[:-1])
+    old_headers = {legacy_header, previous_header}
     if csv_path.exists():
         with csv_path.open(encoding="utf-8") as stream:
             old_header = stream.readline().rstrip("\r\n")
-            if old_header == legacy_header:
+            if old_header in old_headers:
                 rows = stream.readlines()
             elif old_header != header:
                 raise ValueError(f"Unrecognized performance CSV header: {csv_path}")
-        if old_header == legacy_header:
+        if old_header in old_headers:
             with tempfile.NamedTemporaryFile(mode="w", dir=csv_path.parent, delete=False, encoding="utf-8") as stream:
                 temporary = Path(stream.name)
                 try:
                     stream.write(header + "\n")
+                    missing = header.count(",") - old_header.count(",")
                     for row in rows:
-                        stream.write(row.rstrip("\r\n") + ",,," + "\n")
+                        stream.write(row.rstrip("\r\n") + "," * missing + "\n")
                     stream.close()
                     temporary.replace(csv_path)
                 finally:
@@ -1044,7 +1049,7 @@ def _render_plot(
     columns = cpu_columns or {}
     for key, field, label, color in (
         ("model-cpu", CPU_FIELDS[0], "Process CPU [%]", "#440154"),
-        ("cpu-wait", CPU_FIELDS[2], "CPU pressure (some avg10) [%]", "#31688E"),
+        ("cpu-wait", CPU_FIELDS[3], "CPU pressure (some avg60) [%]", "#31688E"),
     ):
         if key not in selected:
             continue

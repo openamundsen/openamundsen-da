@@ -46,11 +46,12 @@ An explicit selection includes a reading guide under the plot. Hide it with
 Process CPU utilization is measured from the run process and descendants.
 Percentages use the observed CPU affinity and visible Linux cgroup v2 quota.
 When the allocation cannot be determined, CPU use is shown in logical CPU
-equivalents. CPU pressure is Linux PSI `some avg10` for the process's cgroup,
+equivalents. The CPU pressure curve shows Linux PSI `some avg60` for the process's cgroup,
 which can include other processes when the cgroup is shared. The pressure
 curve is omitted if that metric is unavailable.
 
-The new CPU measurements are appended to `project_perf_metrics.csv`.
+The CPU measurements, including both `some avg10` and `some avg60`, are appended to
+`project_perf_metrics.csv`.
 Older rows remain readable with blank new fields. Restarting the monitor
 reloads recorded history and leaves gaps for periods without measurements.
 

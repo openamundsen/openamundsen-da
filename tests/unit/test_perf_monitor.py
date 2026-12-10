@@ -258,12 +258,12 @@ def test_project_perf_csv_appends_disk_and_thermal_columns(tmp_path: Path) -> No
         "disk_fs_used_pct,disk_fs_used_gb,disk_fs_free_gb,"
         "disk_fs_total_gb,disk_project_used_gb,"
         "cpu_temp_c,cpu_temp_source,cpu_temp_crit_c,thermal_sample_ok,"
-        "process_cpu_percent,process_cpu_equivalents,cpu_pressure_some_avg10"
+        "process_cpu_percent,process_cpu_equivalents,cpu_pressure_some_avg10,cpu_pressure_some_avg60"
     )
     assert lines[1] == (
         "2026-01-01T12:00:00,12.346,45.679,10.123,64.000,"
         "37.500,1500.000,2500.000,4000.000,123.457,"
-        "83.246,psutil:k10temp:Tctl,95.000,true,,,"
+        "83.246,psutil:k10temp:Tctl,95.000,true,,,,"
     )
 
 
@@ -289,7 +289,7 @@ def test_project_perf_csv_handles_missing_thermal_data(tmp_path: Path) -> None:
 
     assert lines[1] == (
         "2026-01-01T12:00:00,12.000,45.000,10.000,64.000,"
-        "37.500,1500.000,2500.000,4000.000,123.000,,unavailable,,false,,,"
+        "37.500,1500.000,2500.000,4000.000,123.000,,unavailable,,false,,,,"
     )
 
 
@@ -662,7 +662,8 @@ def test_monitor_uses_storage_ledger_without_recurring_tree_scans(
     assert "cleanup" in phases
 
 
-def test_cpu_columns_migrate_legacy_csv(tmp_path):
+@pytest.mark.parametrize("old_extra_count", [0, 3])
+def test_cpu_columns_migrate_legacy_csv(tmp_path, old_extra_count):
     import csv
     from datetime import datetime
 
@@ -670,27 +671,27 @@ def test_cpu_columns_migrate_legacy_csv(tmp_path):
 
     output = tmp_path / "project_perf_metrics.csv"
     timestamp = datetime(2026, 12, 10)
-    _append_csv_row(output, timestamp, 40, 50, 5, 10)
+    _append_csv_row(output, timestamp, 40, 50, 5, 10, extra_cpu=(None, None, 0.1, None))
     # Recreate an existing file from before the optional CPU fields.
     rows = list(csv.reader(output.read_text().splitlines()))
-    output.write_text("\n".join(",".join(row[:-len(CPU_FIELDS)]) for row in rows) + "\n")
+    output.write_text("\n".join(",".join(row[:-(len(CPU_FIELDS) - old_extra_count)]) for row in rows) + "\n")
 
-    _append_csv_row(output, timestamp, 42, 52, 5.2, 10, extra_cpu=(85.0, 3.4, None))
-    _append_csv_row(output, timestamp, 42, 52, 5.2, 10, extra_cpu=(None, 3.4, 0.2))
+    _append_csv_row(output, timestamp, 42, 52, 5.2, 10, extra_cpu=(85.0, 3.4, None, None))
+    _append_csv_row(output, timestamp, 42, 52, 5.2, 10, extra_cpu=(None, 3.4, 0.2, 0.4))
 
     old, new, resumed = _read_metrics(output)
     assert old["cpu_total_pct"] == "40.000"
-    assert all(old[field] == "" for field in CPU_FIELDS)
-    assert [new[field] for field in CPU_FIELDS] == ["85.000", "3.400", ""]
-    assert [resumed[field] for field in CPU_FIELDS] == ["", "3.400", "0.200"]
+    assert [old[field] for field in CPU_FIELDS] == ["", "", "0.100" if old_extra_count else "", ""]
+    assert [new[field] for field in CPU_FIELDS] == ["85.000", "3.400", "", ""]
+    assert [resumed[field] for field in CPU_FIELDS] == ["", "3.400", "0.200", "0.400"]
 
 
 def test_cpu_pressure_reads_cgroup_and_handles_absence(tmp_path):
-    from openamundsen_da.util.perf_cpu import cpu_pressure_some_avg10
+    from openamundsen_da.util.perf_cpu import cpu_pressure_some
 
-    assert cpu_pressure_some_avg10(tmp_path) is None
+    assert cpu_pressure_some(tmp_path) == (None, None)
     (tmp_path / "cpu.pressure").write_text("some avg10=0.25 avg60=0.1 avg300=0.0 total=300\n")
-    assert cpu_pressure_some_avg10(tmp_path) == 0.25
+    assert cpu_pressure_some(tmp_path) == (0.25, 0.1)
 
 
 def test_selected_cpu_plot_omits_unavailable_pressure_and_keeps_history(tmp_path, monkeypatch):
@@ -705,7 +706,7 @@ def test_selected_cpu_plot_omits_unavailable_pressure_and_keeps_history(tmp_path
         tmp_path / "plot.png", hours, [40] * 3, [20] * 3, [4] * 3, [20] * 3, start,
         disk_project_used_gb=[1, 2, 3],
         metrics=("model-cpu", "cpu-wait", "ram", "project-size"),
-        cpu_columns={"process_cpu_percent": [None, 80, 90], "cpu_pressure_some_avg10": [None] * 3},
+        cpu_columns={"process_cpu_percent": [None, 80, 90], "cpu_pressure_some_avg10": [2.0] * 3, "cpu_pressure_some_avg60": [None] * 3},
     )
     figure = figures[0]
     legend = figure.axes[0].get_legend()
