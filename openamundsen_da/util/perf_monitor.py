@@ -934,7 +934,7 @@ def _draw_reading_guide(fig, rows: list[tuple[str, str]]) -> float:
     renderer = fig.canvas.get_renderer()
     body = FontProperties(size=7)
     heading = FontProperties(size=7, weight="bold")
-    left, right = 0.09, 0.97
+    left, right = 0.03, 0.97
 
     def text_width(text, properties):
         return renderer.get_text_width_height_descent(text, properties, ismath=False)[0]
