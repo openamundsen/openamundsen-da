@@ -710,7 +710,7 @@ def test_selected_cpu_plot_omits_unavailable_pressure_and_keeps_history(tmp_path
     figure = figures[0]
     legend = figure.axes[0].get_legend()
     labels = [text.get_text() for text in legend.get_texts()]
-    assert labels == ["Process CPU [%]", "RAM [%]", "Project size [GB]"]
+    assert labels == ["Process CPU [%]", "System RAM [%]", "Project size [GB]"]
     assert figure.axes[0].lines[0].get_ydata().tolist() == [None, 80, 90]
     assert "Process CPU utilization" in [text.get_text() for text in figure.texts]
     figure.canvas.draw()

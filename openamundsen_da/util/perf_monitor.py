@@ -65,12 +65,21 @@ DEFAULT_METRICS = ("host-cpu", "ram", "project-size", "temperature")
 CPU_FIELDS = ("process_cpu_percent", "process_cpu_equivalents", "cpu_pressure_some_avg10")
 METRIC_GUIDE = {
     "host-cpu": ("System CPU utilization", "shows the share of CPU time used across all visible logical CPUs."),
-    "model-cpu": ("Process CPU utilization", "shows the share of assigned CPU time used by the process tree. "
-                  "For CPU-bound runs, 80–100% with low CPU pressure suggests good utilization."),
-    "cpu-wait": ("CPU pressure", "uses Linux PSI some avg10 for the process group. Near 0% means little waiting. "
-                 "Investigate a sustained rise if model throughput falls."),
-    "ram": ("RAM utilization", "shows the share of system memory unavailable for new work. "
-            "Allow memory for new processes and temporary spikes."),
+    "model-cpu": (
+        "Process CPU utilization",
+        "is the share of CPU capacity used by the model processes. Five CPUs provide 50 CPU-seconds "
+        "over 10 seconds. Using 45 CPU-seconds gives 90% utilization.",
+    ),
+    "cpu-wait": (
+        "CPU pressure",
+        "reports Linux PSI some avg10, a smoothed 10-second measure of scheduling delays for tasks "
+        "ready to run. Linux combines delays across CPUs. Near 0% means little CPU contention.",
+    ),
+    "ram": (
+        "System RAM utilization",
+        "shows the share of physical memory currently unavailable for new work. Before adding jobs, "
+        "check that available RAM can cover another start and temporary peaks.",
+    ),
     "project-size": ("Project size", "shows how much disk space the project files occupy. "
                      "Allow free space for remaining outputs and temporary files."),
     "temperature": ("CPU sensor temperature", "shows the available sensor reading. "
@@ -979,8 +988,8 @@ def _render_plot(
     equivalents_axis = None
     columns = cpu_columns or {}
     for key, field, label, color in (
-        ("model-cpu", CPU_FIELDS[0], "Process CPU [%]", "#0072B2"),
-        ("cpu-wait", CPU_FIELDS[2], "CPU pressure (some avg10) [%]", "#D55E00"),
+        ("model-cpu", CPU_FIELDS[0], "Process CPU [%]", "#440154"),
+        ("cpu-wait", CPU_FIELDS[2], "CPU pressure (some avg10) [%]", "#31688E"),
     ):
         if key not in selected:
             continue
@@ -991,19 +1000,21 @@ def _render_plot(
                 equivalents_axis = ax1.twinx()
                 equivalents_axis.spines["right"].set_position(("axes", 1.16 if cpu_temp_c else 1.08))
                 equivalents_axis.set_ylabel("Process CPU [CPU equivalents]")
-                equivalents_axis.plot(timestamps, [data[i] for i in indices], color=color,
+                equivalents_axis.plot(timestamps, [data[i] for i in indices], color=color, linewidth=1.2,
                                       label="Process CPU [CPU equivalents]")
                 shown.append(key)
         elif any(value is not None for value in data):
             series = _gap_broken_series(timestamps, [data[i] for i in indices], missing=None)
-            ax1.plot(timestamps, series, label=label, color=color)
+            ax1.plot(timestamps, series, label=label, color=color, linewidth=1.2)
             shown.append(key)
 
     if "host-cpu" in selected:
-        ax1.plot(timestamps, cpu_pct, label="CPU [%]", color=PERF_PLOT_COLORS["cpu"] if metrics is None else "#56B4E9")
+        ax1.plot(timestamps, cpu_pct, label="CPU [%]", color=PERF_PLOT_COLORS["cpu"] if metrics is None else "#414487", linewidth=1.2 if metrics is not None else None)
         shown.append("host-cpu")
     if "ram" in selected:
-        ax1.plot(timestamps, mem_pct, label="RAM [%]", color=PERF_PLOT_COLORS["ram"] if metrics is None else "#009E73")
+        ax1.plot(timestamps, mem_pct, label="RAM [%]" if metrics is None else "System RAM [%]",
+                 color=PERF_PLOT_COLORS["ram"] if metrics is None else "#1F9E89",
+                 linewidth=1.2 if metrics is not None else None)
         shown.append("ram")
     ax1.set_ylabel("CPU / RAM [%]")
     ax1.set_ylim(bottom=0, top=100 if metrics is not None else None)
@@ -1020,6 +1031,7 @@ def _render_plot(
             disk_project_used_gb,
             label="Project size [GB]",
             color=PERF_PLOT_COLORS["project_size"] if metrics is None else "#999999",
+            linewidth=0.9 if metrics is not None else None,
             linestyle="-",
         )
     if disk_project_used_gb:
@@ -1040,7 +1052,7 @@ def _render_plot(
             timestamps,
             cpu_temp_plot,
             label="CPU temp [°C]",
-            color=PERF_PLOT_COLORS["cpu_temp"],
+            color=PERF_PLOT_COLORS["cpu_temp"] if metrics is None else "#5EC962",
             linewidth=1.4,
         )
         if cpu_temp_crit_values:
