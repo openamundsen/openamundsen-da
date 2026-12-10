@@ -257,12 +257,13 @@ def test_project_perf_csv_appends_disk_and_thermal_columns(tmp_path: Path) -> No
         "timestamp,cpu_total_pct,mem_used_pct,mem_used_gb,mem_total_gb,"
         "disk_fs_used_pct,disk_fs_used_gb,disk_fs_free_gb,"
         "disk_fs_total_gb,disk_project_used_gb,"
-        "cpu_temp_c,cpu_temp_source,cpu_temp_crit_c,thermal_sample_ok"
+        "cpu_temp_c,cpu_temp_source,cpu_temp_crit_c,thermal_sample_ok,"
+        "process_cpu_percent,process_cpu_equivalents,cpu_pressure_some_avg10"
     )
     assert lines[1] == (
         "2026-01-01T12:00:00,12.346,45.679,10.123,64.000,"
         "37.500,1500.000,2500.000,4000.000,123.457,"
-        "83.246,psutil:k10temp:Tctl,95.000,true"
+        "83.246,psutil:k10temp:Tctl,95.000,true,,,"
     )
 
 
@@ -288,7 +289,7 @@ def test_project_perf_csv_handles_missing_thermal_data(tmp_path: Path) -> None:
 
     assert lines[1] == (
         "2026-01-01T12:00:00,12.000,45.000,10.000,64.000,"
-        "37.500,1500.000,2500.000,4000.000,123.000,,unavailable,,false"
+        "37.500,1500.000,2500.000,4000.000,123.000,,unavailable,,false,,,"
     )
 
 
@@ -432,6 +433,7 @@ def test_forced_snapshot_preserves_csv_schema_and_refreshes_exact_project_size(
         "cpu_temp_source",
         "cpu_temp_crit_c",
         "thermal_sample_ok",
+        *perf_monitor.CPU_FIELDS,
     ]
     assert lines[-1].split(",")[5:10] == ["45.000", "450.000", "550.000", "1000.000", "3.250"]
     assert rendered["disk_fs_used_pct"] == [40.0, 45.0]
@@ -658,3 +660,58 @@ def test_monitor_uses_storage_ledger_without_recurring_tree_scans(
     assert "preflight" in phases
     assert "running" in phases
     assert "cleanup" in phases
+
+
+def test_cpu_columns_migrate_legacy_csv(tmp_path):
+    import csv
+    from datetime import datetime
+
+    from openamundsen_da.util.perf_monitor import CPU_FIELDS, _append_csv_row, _read_metrics
+
+    output = tmp_path / "project_perf_metrics.csv"
+    timestamp = datetime(2026, 12, 10)
+    _append_csv_row(output, timestamp, 40, 50, 5, 10)
+    # Recreate an existing file from before the optional CPU fields.
+    rows = list(csv.reader(output.read_text().splitlines()))
+    output.write_text("\n".join(",".join(row[:-len(CPU_FIELDS)]) for row in rows) + "\n")
+
+    _append_csv_row(output, timestamp, 42, 52, 5.2, 10, extra_cpu=(85.0, 3.4, None))
+    _append_csv_row(output, timestamp, 42, 52, 5.2, 10, extra_cpu=(None, 3.4, 0.2))
+
+    old, new, resumed = _read_metrics(output)
+    assert old["cpu_total_pct"] == "40.000"
+    assert all(old[field] == "" for field in CPU_FIELDS)
+    assert [new[field] for field in CPU_FIELDS] == ["85.000", "3.400", ""]
+    assert [resumed[field] for field in CPU_FIELDS] == ["", "3.400", "0.200"]
+
+
+def test_cpu_pressure_reads_cgroup_and_handles_absence(tmp_path):
+    from openamundsen_da.util.perf_cpu import cpu_pressure_some_avg10
+
+    assert cpu_pressure_some_avg10(tmp_path) is None
+    (tmp_path / "cpu.pressure").write_text("some avg10=0.25 avg60=0.1 avg300=0.0 total=300\n")
+    assert cpu_pressure_some_avg10(tmp_path) == 0.25
+
+
+def test_selected_cpu_plot_omits_unavailable_pressure_and_keeps_history(tmp_path, monkeypatch):
+    if perf_monitor.plt is None:
+        pytest.skip("matplotlib is not available")
+
+    start = datetime(2026, 12, 10)
+    hours = [start + timedelta(hours=index) for index in range(3)]
+    figures = []
+    monkeypatch.setattr(perf_monitor, "_save_perf_plot_atomic", lambda figure, _: figures.append(figure))
+    perf_monitor._render_plot(
+        tmp_path / "plot.png", hours, [40] * 3, [20] * 3, [4] * 3, [20] * 3, start,
+        disk_project_used_gb=[1, 2, 3],
+        metrics=("model-cpu", "cpu-wait", "ram", "project-size"),
+        cpu_columns={"process_cpu_percent": [None, 80, 90], "cpu_pressure_some_avg10": [None] * 3},
+    )
+    figure = figures[0]
+    legend = figure.axes[0].get_legend()
+    labels = [text.get_text() for text in legend.get_texts()]
+    assert labels == ["Process CPU [%]", "RAM [%]", "Project size [GB]"]
+    assert figure.axes[0].lines[0].get_ydata().tolist() == [None, 80, 90]
+    assert "Process CPU utilization" in [text.get_text() for text in figure.texts]
+    figure.canvas.draw()
+    assert figure.bbox.contains(legend.get_window_extent().x1, legend.get_window_extent().y0)

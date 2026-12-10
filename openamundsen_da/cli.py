@@ -131,7 +131,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Replace existing prepared steps after validating the project inputs.",
     )
+    from openamundsen_da.util.perf_monitor import add_perf_arguments
+
     run = _project_leaf(commands, "run", help_text="Run a prepared single-domain project")
+    add_perf_arguments(run)
     run.add_argument(
         "--max-workers",
         type=_positive_int,
@@ -184,6 +187,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Replace an existing DA subdomain preparation after validation.",
     )
     sub_run = _project_leaf(subdomain_commands, "run", help_text="Run prepared DA subdomains")
+    add_perf_arguments(sub_run)
     sub_run.add_argument(
         "--max-workers",
         type=_positive_int,
@@ -312,6 +316,15 @@ def _default_regions_path(setup_dir: Path) -> Path:
     return next((path for path in preferred if path.is_file()), preferred[0])
 
 
+def _perf_options(args: argparse.Namespace) -> dict[str, object]:
+    options: dict[str, object] = {}
+    if args.perf_metrics is not None:
+        options["perf_metrics"] = args.perf_metrics
+    if args.no_perf_footer:
+        options["perf_footer"] = False
+    return options
+
+
 def _dispatch_subdomains(args: argparse.Namespace) -> object:
     if args.subdomain_command == "model":
         from openamundsen_da.subdomain.merge import merge_model_grids
@@ -382,6 +395,7 @@ def _dispatch_subdomains(args: argparse.Namespace) -> object:
             manifest_path=manifest_path,
             max_workers=args.max_workers,
             inner_max_workers=args.inner_max_workers,
+            **_perf_options(args),
             overwrite=args.overwrite,
         )
         return {
@@ -427,6 +441,8 @@ def _dispatch(args: argparse.Namespace) -> object:
         kwargs["overwrite"] = args.overwrite
     elif args.command in {"run", "render"}:
         kwargs["max_workers"] = args.max_workers
+        if args.command == "run":
+            kwargs.update(_perf_options(args))
     elif args.command == "clean":
         kwargs["apply"] = args.apply
     return operations[args.command](args.project_dir, **kwargs)

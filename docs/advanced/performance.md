@@ -31,6 +31,29 @@ results/plots/perf/project_perf_metrics.csv
 results/plots/perf/project_perf.png
 ```
 
+Select the displayed metrics for a single-domain or subdomain run with
+`--perf-metrics`. For example:
+
+```bash
+openamundsen-da run PROJECT_DIR --perf-metrics model-cpu,cpu-wait,ram,project-size
+```
+
+The available names are `host-cpu`, `model-cpu`, `cpu-wait`, `ram`,
+`project-size`, and `temperature`. Omitting the flag keeps the default plots.
+An explicit selection includes a reading guide under the plot. Hide it with
+`--no-perf-footer`.
+
+Process CPU utilization is measured from the run process and descendants.
+Percentages use the observed CPU affinity and visible Linux cgroup v2 quota.
+When the allocation cannot be determined, CPU use is shown in logical CPU
+equivalents. CPU pressure is Linux PSI `some avg10` for the process's cgroup,
+which can include other processes when the cgroup is shared. The pressure
+curve is omitted if that metric is unavailable.
+
+The new CPU measurements are appended to `project_perf_metrics.csv`.
+Older rows remain readable with blank new fields. Restarting the monitor
+reloads recorded history and leaves gaps for periods without measurements.
+
 Use these outputs to identify sustained memory pressure, project-directory
 growth and CPU under-utilization before changing the worker count. The CSV keeps
 raw filesystem used/free/total telemetry, but filesystem utilization is not

@@ -62,7 +62,7 @@ from openamundsen_da.util.landcover_mask import (
 )
 from openamundsen_da.util.parallel import pick_max_workers
 from openamundsen_da.util.da_events import load_assimilation_events, AssimilationEvent
-from openamundsen_da.util.perf_monitor import PerfMonitorConfig, start_perf_monitor
+from openamundsen_da.util.perf_monitor import PerfMonitorConfig, add_perf_arguments, start_perf_monitor
 from openamundsen_da.util.storage_budget import (
     DiskBudgetSnapshot,
     StorageReservationProject,
@@ -465,6 +465,8 @@ class OrchestratorConfig:
     monitor_perf: bool = False
     perf_sample_interval: float = 5.0
     perf_plot_interval: float = 30.0
+    perf_metrics: tuple[str, ...] | None = None
+    perf_footer: bool = True
     storage_reservation_projects: tuple[StorageReservationProject, ...] = ()
     storage_outer_workers: int = 1
     shared_storage_reserve_bytes: int = 0
@@ -1480,6 +1482,8 @@ def run_project(cfg: OrchestratorConfig) -> RenderResult:
                 sample_interval_sec=float(cfg.perf_sample_interval or 5.0),
                 plot_interval_sec=float(cfg.perf_plot_interval or 30.0),
                 run_start=run_start,
+                metrics=cfg.perf_metrics,
+                show_footer=cfg.perf_footer,
             )
         )
     try:
@@ -1549,6 +1553,7 @@ def cli(argv: Optional[List[str]] = None) -> int:
         help="Parallel plot workers for post-run plotting (default: min(CPU, tasks)).",
     )
     p.add_argument("--log-level", default="INFO")
+    add_perf_arguments(p)
     p.set_defaults(live_plots=False, monitor_perf=True)
     args = p.parse_args(argv)
 
@@ -1572,6 +1577,8 @@ def cli(argv: Optional[List[str]] = None) -> int:
             monitor_perf=bool(getattr(args, "monitor_perf", True)),
             perf_sample_interval=float(getattr(args, "perf_sample_interval", 5.0)),
             perf_plot_interval=float(getattr(args, "perf_plot_interval", 30.0)),
+            perf_metrics=args.perf_metrics,
+            perf_footer=not args.no_perf_footer,
         )
     )
     return 0
