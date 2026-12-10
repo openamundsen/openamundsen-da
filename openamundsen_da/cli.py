@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from openamundsen_da.exceptions import OpenAmundsenDAError
+from openamundsen_da.util.perf_options import add_perf_arguments
 
 
 def _version() -> str:
@@ -131,8 +132,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Replace existing prepared steps after validating the project inputs.",
     )
-    from openamundsen_da.util.perf_monitor import add_perf_arguments
-
     run = _project_leaf(commands, "run", help_text="Run a prepared single-domain project")
     add_perf_arguments(run)
     run.add_argument(

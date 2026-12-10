@@ -34,6 +34,7 @@ from loguru import logger
 from openamundsen_da.io.paths import project_plot_perf_dir
 from openamundsen_da.methods.viz.common import force_figure_text_black, save_figure_png
 from openamundsen_da.methods.viz.theme import FIGWIDTH_OVERVIEW_PAPER
+from openamundsen_da.util.perf_options import DEFAULT_METRICS, METRIC_GUIDE, add_perf_arguments
 
 try:
     import psutil  # type: ignore[import]
@@ -60,56 +61,9 @@ PERF_PLOT_COLORS = {
 }
 
 
-DEFAULT_METRICS = ("host-cpu", "ram", "project-size", "temperature")
 CPU_FIELDS = (
     "process_cpu_percent", "process_cpu_equivalents", "cpu_pressure_some_avg10", "cpu_pressure_some_avg60",
 )
-METRIC_GUIDE = {
-    "model-cpu": (
-        "Process CPU utilization",
-        "is the share of available CPU capacity in use (80–100% is high during parallel computation). "
-        "Low utilization and low pressure may justify more workers when parallel work is available.",
-    ),
-    "cpu-wait": (
-        "CPU pressure",
-        "(Linux PSI some avg60) measures scheduling delay for tasks ready to run. High utilization "
-        "with low pressure indicates little delay. Sustained pressure can favor fewer workers or a larger CPU allocation.",
-    ),
-    "host-cpu": (
-        "System CPU utilization",
-        "measures CPU time across all visible logical CPUs. On a system with two hardware threads per "
-        "core, 50% can indicate one fully occupied hardware thread per physical core.",
-    ),
-    "ram": (
-        "System RAM utilization",
-        "shows the share of physical memory unavailable for new work. Additional workers require enough "
-        "available RAM to cover their measured peaks and leave room for temporary increases.",
-    ),
-    "project-size": (
-        "Project size",
-        "shows the disk space occupied by project files. Higher concurrency requires sufficient free "
-        "disk space for remaining outputs and temporary files from concurrently active workers.",
-    ),
-    "temperature": (
-        "CPU sensor temperature",
-        "is the temperature reported by the available CPU sensor. Sustained temperatures near the "
-        "documented hardware limit may warrant checking for thermal throttling.",
-    ),
-}
-
-
-def add_perf_arguments(parser) -> None:
-    """Expose the same performance selection at each run entry point."""
-    import argparse
-
-    def parse(value):
-        metrics = tuple(dict.fromkeys(value.split(",")))
-        if set(metrics) - METRIC_GUIDE.keys():
-            raise argparse.ArgumentTypeError("Choose from " + ", ".join(METRIC_GUIDE))
-        return metrics
-
-    parser.add_argument("--perf-metrics", type=parse, help="Comma-separated metrics: " + ", ".join(METRIC_GUIDE))
-    parser.add_argument("--no-perf-footer", action="store_true", help="Hide the performance plot reading guide")
 
 
 def _read_metrics(path: Path) -> list[dict[str, str]]:

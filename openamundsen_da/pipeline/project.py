@@ -62,7 +62,8 @@ from openamundsen_da.util.landcover_mask import (
 )
 from openamundsen_da.util.parallel import pick_max_workers
 from openamundsen_da.util.da_events import load_assimilation_events, AssimilationEvent
-from openamundsen_da.util.perf_monitor import PerfMonitorConfig, add_perf_arguments, start_perf_monitor
+from openamundsen_da.util.perf_monitor import PerfMonitorConfig, start_perf_monitor
+from openamundsen_da.util.perf_options import add_perf_arguments
 from openamundsen_da.util.storage_budget import (
     DiskBudgetSnapshot,
     StorageReservationProject,
