@@ -65,16 +65,14 @@ CPU_FIELDS = ("process_cpu_percent", "process_cpu_equivalents", "cpu_pressure_so
 METRIC_GUIDE = {
     "model-cpu": (
         "Process CPU utilization",
-        "is the share of CPU capacity used by the model processes. Five CPUs provide 50 CPU-seconds "
-        "over 10 seconds. Using 45 CPU-seconds gives 90% utilization. During parallel computation, "
-        "80–100% indicates that the assigned CPUs are busy most of the time.",
+        "is the share of available CPU capacity used by the model processes. During parallel "
+        "computation, 80–100% indicates that the assigned CPUs are mostly busy.",
     ),
     "cpu-wait": (
         "CPU pressure",
-        "reports Linux PSI some avg10, a smoothed 10-second measure of scheduling delays for tasks "
-        "ready to run. High utilization with low pressure indicates busy CPUs with little scheduling "
-        "delay. High utilization with sustained pressure indicates competition for CPU time. Fewer "
-        "workers or a larger CPU allocation can reduce contention.",
+        "(Linux PSI some avg10) measures scheduling delays for tasks ready to run. At high CPU "
+        "utilization, low pressure indicates little delay, while sustained pressure indicates "
+        "competition for CPU time.",
     ),
     "host-cpu": (
         "System CPU utilization",
