@@ -718,3 +718,8 @@ def test_selected_cpu_plot_omits_unavailable_pressure_and_keeps_history(tmp_path
     assert figure.axes[0].get_xlim() == pytest.approx((date2num(hours[0]), date2num(hours[-1])))
     figure.canvas.draw()
     assert figure.bbox.contains(legend.get_window_extent().x1, legend.get_window_extent().y0)
+    for text in figure.texts:
+        if text.get_position()[1] < figure.axes[0].get_position().y0:
+            bounds = text.get_window_extent()
+            assert figure.bbox.contains(bounds.x0, bounds.y0)
+            assert bounds.x1 <= 0.98 * figure.bbox.width

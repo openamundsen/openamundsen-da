@@ -23,7 +23,6 @@ import os
 import shutil
 import sys
 import tempfile
-import textwrap
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from math import isfinite
@@ -925,6 +924,52 @@ def capture_perf_snapshot(cfg: PerfMonitorConfig, out_dir: Path | None = None) -
         return False
 
 
+def _draw_reading_guide(fig, rows: list[tuple[str, str]]) -> float:
+    """Wrap the reading guide to the figure's available text width."""
+    if not rows:
+        return 0.0
+
+    from matplotlib.font_manager import FontProperties
+
+    renderer = fig.canvas.get_renderer()
+    body = FontProperties(size=7)
+    heading = FontProperties(size=7, weight="bold")
+    left, right = 0.09, 0.97
+
+    def text_width(text, properties):
+        return renderer.get_text_width_height_descent(text, properties, ismath=False)[0]
+
+    wrapped = []
+    for name, description in rows:
+        name_width = text_width(name + " ", heading)
+        width = (right - left) * fig.bbox.width
+        line, lines = "", []
+        for word in description.split():
+            candidate = f"{line} {word}" if line else word
+            budget = width if lines else width - name_width
+            if line and text_width(candidate, body) > budget:
+                lines.append(line)
+                line = word
+            else:
+                line = candidate
+        lines.append(line)
+        wrapped.append((name, name_width / fig.bbox.width, lines))
+
+    row_heights = [0.125 * len(lines) + 0.08 for _, _, lines in wrapped]
+    footer_height = sum(row_heights) + 0.10
+    height = fig.get_figheight() + footer_height
+    fig.set_figheight(height)
+    y = footer_height - 0.05
+    for (name, name_offset, lines), row_height in zip(wrapped, row_heights):
+        fig.text(left, y / height, name, va="top", fontproperties=heading)
+        fig.text(left + name_offset, y / height, lines[0], va="top", fontproperties=body)
+        if len(lines) > 1:
+            fig.text(left, (y - 0.125) / height, "\n".join(lines[1:]),
+                     va="top", fontproperties=body, linespacing=1.2)
+        y -= row_height
+    return footer_height
+
+
 def _render_plot(
     out_path: Path,
     timestamps: List[datetime],
@@ -1138,23 +1183,9 @@ def _render_plot(
             name, explanation = METRIC_GUIDE[key]
             if key == "model-cpu" and equivalents_axis is not None:
                 explanation = "shows CPU time as fully used logical CPUs when the allocation cannot be determined."
-            paragraph = textwrap.fill(f"{name} {explanation}", width=94).removeprefix(name).lstrip()
-            paragraphs.append((name, paragraph))
-    row_heights = [0.125 * (paragraph.count("\n") + 1) + 0.08 for _, paragraph in paragraphs]
-    footer_height = sum(row_heights) + 0.10 if paragraphs else 0
+            paragraphs.append((name, explanation))
+    footer_height = _draw_reading_guide(fig, paragraphs)
     full_height = height + footer_height
-    if paragraphs:
-        fig.set_figheight(full_height)
-        y = footer_height - 0.05
-        for (name, paragraph), row_height in zip(paragraphs, row_heights):
-            first, _, rest = paragraph.partition("\n")
-            label = fig.text(0.09, y / full_height, name, va="top", fontsize=7, fontweight="bold")
-            extent = label.get_window_extent(renderer=fig.canvas.get_renderer())
-            position = 0.09 + (extent.width / fig.dpi + 0.035) / width
-            fig.text(position, y / full_height, first, va="top", fontsize=7)
-            if rest:
-                fig.text(0.09, (y - 0.125) / full_height, rest, va="top", fontsize=7, linespacing=1.2)
-            y -= row_height
     fig.text(0.5, 0.985, summary, ha="center", va="top", fontsize=9)
 
     right_margin = PERF_PLOT_RIGHT_MARGIN_WITH_TEMPERATURE if ax3 is not None else 0.91
