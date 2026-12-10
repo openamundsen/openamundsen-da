@@ -64,26 +64,39 @@ PERF_PLOT_COLORS = {
 DEFAULT_METRICS = ("host-cpu", "ram", "project-size", "temperature")
 CPU_FIELDS = ("process_cpu_percent", "process_cpu_equivalents", "cpu_pressure_some_avg10")
 METRIC_GUIDE = {
-    "host-cpu": ("System CPU utilization", "shows the share of CPU time used across all visible logical CPUs."),
     "model-cpu": (
         "Process CPU utilization",
         "is the share of CPU capacity used by the model processes. Five CPUs provide 50 CPU-seconds "
-        "over 10 seconds. Using 45 CPU-seconds gives 90% utilization.",
+        "over 10 seconds. Using 45 CPU-seconds gives 90% utilization. During parallel computation, "
+        "80–100% indicates that the assigned CPUs are busy most of the time.",
     ),
     "cpu-wait": (
         "CPU pressure",
         "reports Linux PSI some avg10, a smoothed 10-second measure of scheduling delays for tasks "
-        "ready to run. Linux combines delays across CPUs. Near 0% means little CPU contention.",
+        "ready to run. High utilization with low pressure indicates busy CPUs with little scheduling "
+        "delay. High utilization with sustained pressure indicates competition for CPU time. Fewer "
+        "workers or a larger CPU allocation can reduce contention.",
+    ),
+    "host-cpu": (
+        "System CPU utilization",
+        "measures CPU time across all visible logical CPUs. On a system with two hardware threads per "
+        "core, 50% can indicate one fully occupied hardware thread per physical core.",
     ),
     "ram": (
         "System RAM utilization",
-        "shows the share of physical memory currently unavailable for new work. Before adding jobs, "
-        "check that available RAM can cover another start and temporary peaks.",
+        "shows the share of physical memory unavailable for new work. Additional workers require enough "
+        "available RAM to cover their measured peaks and leave room for temporary increases.",
     ),
-    "project-size": ("Project size", "shows how much disk space the project files occupy. "
-                     "Allow free space for remaining outputs and temporary files."),
-    "temperature": ("CPU sensor temperature", "shows the available sensor reading. "
-                    "Check the hardware limit and thermal throttling under sustained load."),
+    "project-size": (
+        "Project size",
+        "shows the disk space occupied by project files. Higher concurrency requires sufficient free "
+        "disk space for remaining outputs and temporary files from concurrently active workers.",
+    ),
+    "temperature": (
+        "CPU sensor temperature",
+        "is the temperature reported by the available CPU sensor. Sustained temperatures near the "
+        "documented hardware limit may warrant checking for thermal throttling.",
+    ),
 }
 
 
