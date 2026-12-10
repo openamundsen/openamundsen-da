@@ -530,7 +530,10 @@ def _result_from_manifest(
     )
 
 
-def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> RunResult:
+def run_project(
+    project_dir: str | Path, *, max_workers: int | None = None,
+    perf_metrics: tuple[str, ...] | None = None, perf_footer: bool = True,
+) -> RunResult:
     """Execute one prepared project with hash-safe resume and atomic finalization."""
     config = load_project_configuration(project_dir)
     if str(config.project["run_mode"]).lower() != "single":
@@ -603,6 +606,8 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
             plot_workers=max_workers,
             overwrite=False,
             monitor_perf=True,
+            perf_metrics=perf_metrics,
+            perf_footer=perf_footer,
         )
     )
     started_at = datetime.now(timezone.utc)
@@ -654,7 +659,8 @@ def run_project(project_dir: str | Path, *, max_workers: int | None = None) -> R
                 allow_existing_step_drain=True,
             )
         if capture_perf_snapshot(
-            PerfMonitorConfig(project_dir=config.project_dir, run_start=started_at)
+            PerfMonitorConfig(project_dir=config.project_dir, run_start=started_at,
+                              metrics=perf_metrics, show_footer=perf_footer)
         ) and not batch:
             for report_path in render_result.report_paths:
                 build_project_collection_pdf(project_dir=config.project_dir, output=report_path)

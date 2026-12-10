@@ -40,6 +40,11 @@ openamundsen-da prepare PROJECT_DIR
 openamundsen-da run PROJECT_DIR --max-workers COUNT
 ```
 
+Use `--perf-metrics model-cpu,cpu-wait,ram,project-size` on either
+`run` or `subdomains run` to select the performance curves. Use
+`--no-perf-footer` to hide the reading guide. See [Performance](../advanced/performance.md)
+for the metric definitions and available options.
+
 After a successful run, regenerate configured plots, maps and reports without
 rerunning the model:
 

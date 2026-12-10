@@ -1089,6 +1089,8 @@ def run_subdomains(
     overwrite: bool = False,
     log_level: str = "INFO",
     perf_monitor: bool = True,
+    perf_metrics: tuple[str, ...] | None = None,
+    perf_footer: bool = True,
     log_to_file: bool = True,
 ) -> List[SubdomainRunResult]:
     """Run sub-domain DA workflows in parallel and stop on first failure."""
@@ -1198,7 +1200,7 @@ def run_subdomains(
     perf_stop = None
     if perf_monitor:
         perf_stop = start_perf_monitor(
-            PerfMonitorConfig(project_dir=manifest.project_dir, sample_interval_sec=5.0, plot_interval_sec=30.0)
+            PerfMonitorConfig(project_dir=manifest.project_dir, metrics=perf_metrics, show_footer=perf_footer)
         )
 
     results: List[SubdomainRunResult] = []

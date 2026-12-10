@@ -17,8 +17,9 @@ If psutil is missing, the monitor logs a warning and no files are written.
 
 from __future__ import annotations
 
-import os
+import csv
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -33,6 +34,7 @@ from loguru import logger
 from openamundsen_da.io.paths import project_plot_perf_dir
 from openamundsen_da.methods.viz.common import force_figure_text_black, save_figure_png
 from openamundsen_da.methods.viz.theme import FIGWIDTH_OVERVIEW_PAPER
+from openamundsen_da.util.perf_options import DEFAULT_METRICS, METRIC_GUIDE, add_perf_arguments
 
 try:
     import psutil  # type: ignore[import]
@@ -59,6 +61,22 @@ PERF_PLOT_COLORS = {
 }
 
 
+CPU_FIELDS = (
+    "process_cpu_percent", "process_cpu_equivalents", "cpu_pressure_some_avg10", "cpu_pressure_some_avg60",
+)
+
+
+def _read_metrics(path: Path) -> list[dict[str, str]]:
+    if not path.exists():
+        return []
+    with path.open(newline="", encoding="utf-8") as stream:
+        return list(csv.DictReader(stream))
+
+
+def _cpu_history(rows, field):
+    return [_csv_optional_float(row, field) for row in rows]
+
+
 @dataclass(frozen=True)
 class PerfMonitorConfig:
     project_dir: Path
@@ -68,6 +86,8 @@ class PerfMonitorConfig:
     run_start: datetime | None = None
     storage_ledger_path: Path | None = None
     temperature_reporting_levels_c: tuple[float, ...] = (85.0, 90.0, 95.0)
+    metrics: tuple[str, ...] | None = None
+    show_footer: bool = True
 
 
 @dataclass(frozen=True)
@@ -137,25 +157,32 @@ def _monitor_loop(cfg: PerfMonitorConfig, out_dir: Path, stop_event: Event) -> N
     phase_csv_path = out_dir / "project_perf_phases.csv"
     phase_png_path = out_dir / "project_perf_phases.png"
 
-    timestamps: List[datetime] = []
-    cpu_pct: List[float] = []
-    mem_pct: List[float] = []
-    mem_used_gb: List[float] = []
-    mem_total_gb: List[float] = []
-    disk_fs_used_pct: List[float] = []
-    disk_fs_used_gb: List[float] = []
-    disk_fs_free_gb: List[float] = []
-    disk_fs_total_gb: List[float] = []
-    disk_project_used_gb: List[float] = []
-    cpu_temp_c: List[float | None] = []
-    cpu_temp_crit_c: List[float | None] = []
-    cpu_temp_source: List[str] = []
-    thermal_sample_ok: List[bool] = []
+    history = _read_metrics(csv_path)
+    timestamps = [datetime.fromisoformat(row["timestamp"]) for row in history]
+    cpu_pct = [_csv_float(row, "cpu_total_pct") for row in history]
+    mem_pct = [_csv_float(row, "mem_used_pct") for row in history]
+    mem_used_gb = [_csv_float(row, "mem_used_gb") for row in history]
+    mem_total_gb = [_csv_float(row, "mem_total_gb") for row in history]
+    disk_fs_used_pct = [_csv_float(row, "disk_fs_used_pct") for row in history]
+    disk_fs_used_gb = [_csv_float(row, "disk_fs_used_gb") for row in history]
+    disk_fs_free_gb = [_csv_float(row, "disk_fs_free_gb") for row in history]
+    disk_fs_total_gb = [_csv_float(row, "disk_fs_total_gb") for row in history]
+    disk_project_used_gb = [_csv_float(row, "disk_project_used_gb") for row in history]
+    cpu_temp_c = _cpu_history(history, "cpu_temp_c")
+    cpu_temp_crit_c = _cpu_history(history, "cpu_temp_crit_c")
+    cpu_columns = {field: _cpu_history(history, field) for field in CPU_FIELDS}
+    metrics = cfg.metrics or DEFAULT_METRICS
+    from openamundsen_da.util.perf_cpu import ProcessCpuSampler, cgroup_v2, cpu_pressure_some
+
+    sampler = ProcessCpuSampler() if "model-cpu" in metrics else None
+    pressure_group = cgroup_v2() if "cpu-wait" in metrics else None
 
     last_plot_ts: float | None = None
     last_disk_scan_ts: float | None = None
     last_project_used_gb = 0.0
-    run_start = cfg.run_start or datetime.utcnow()
+    run_start = min(_naive_utc(cfg.run_start), timestamps[0]) if cfg.run_start and timestamps else (
+        _naive_utc(cfg.run_start) if cfg.run_start else (timestamps[0] if timestamps else datetime.utcnow())
+    )
     ledger_path = cfg.storage_ledger_path or (
         cfg.project_dir / "results" / "storage" / "storage_reservation.json"
     )
@@ -213,11 +240,13 @@ def _monitor_loop(cfg: PerfMonitorConfig, out_dir: Path, stop_event: Event) -> N
         disk_fs_free_gb.append(fs_free_gb)
         disk_fs_total_gb.append(fs_total_gb)
 
-        thermal_sample = _sample_cpu_temperature_c()
+        thermal_sample = _sample_cpu_temperature_c() if "temperature" in metrics else CpuThermalSample(None, "unavailable")
         cpu_temp_c.append(thermal_sample.temp_c)
         cpu_temp_crit_c.append(thermal_sample.crit_c)
-        cpu_temp_source.append(thermal_sample.source)
-        thermal_sample_ok.append(thermal_sample.temp_c is not None)
+        equivalents, process_percent = sampler.sample() if sampler else (None, None)
+        new_cpu_values = (process_percent, equivalents, *cpu_pressure_some(pressure_group))
+        for field, value in zip(CPU_FIELDS, new_cpu_values):
+            cpu_columns[field].append(value)
 
         materialized, removed, phase = _storage_ledger_state(ledger_path)
         if phase is not None:
@@ -252,9 +281,10 @@ def _monitor_loop(cfg: PerfMonitorConfig, out_dir: Path, stop_event: Event) -> N
                 disk_fs_total_gb[-1],
                 disk_project_used_gb[-1],
                 cpu_temp_c=cpu_temp_c[-1],
-                cpu_temp_source=cpu_temp_source[-1],
+                cpu_temp_source=thermal_sample.source,
                 cpu_temp_crit_c=cpu_temp_crit_c[-1],
-                thermal_sample_ok=thermal_sample_ok[-1],
+                thermal_sample_ok=thermal_sample.temp_c is not None,
+                extra_cpu=new_cpu_values,
             )
         except Exception as exc:  # pragma: no cover
             logger.warning("Performance monitor failed to update CSV {}: {}", csv_path, exc)
@@ -283,6 +313,7 @@ def _monitor_loop(cfg: PerfMonitorConfig, out_dir: Path, stop_event: Event) -> N
                         temperature_reporting_levels_c=(
                             cfg.temperature_reporting_levels_c
                         ),
+                        metrics=cfg.metrics, show_footer=cfg.show_footer, cpu_columns=cpu_columns,
                     )
                     _render_phase_timeline(
                         phase_png_path,
@@ -681,26 +712,48 @@ def _append_csv_row(
     cpu_temp_source: str = "unavailable",
     cpu_temp_crit_c: float | None = None,
     thermal_sample_ok: bool = False,
+    extra_cpu: tuple[float | None, ...] = (None, None, None, None),
 ) -> None:
-    is_new = not csv_path.exists()
+    legacy_header = (
+        "timestamp,cpu_total_pct,mem_used_pct,mem_used_gb,mem_total_gb,"
+        "disk_fs_used_pct,disk_fs_used_gb,disk_fs_free_gb,disk_fs_total_gb,"
+        "disk_project_used_gb,cpu_temp_c,cpu_temp_source,cpu_temp_crit_c,thermal_sample_ok"
+    )
+    header = legacy_header + "," + ",".join(CPU_FIELDS)
+    previous_header = legacy_header + "," + ",".join(CPU_FIELDS[:-1])
+    old_headers = {legacy_header, previous_header}
+    if csv_path.exists():
+        with csv_path.open(encoding="utf-8") as stream:
+            old_header = stream.readline().rstrip("\r\n")
+            if old_header in old_headers:
+                rows = stream.readlines()
+            elif old_header != header:
+                raise ValueError(f"Unrecognized performance CSV header: {csv_path}")
+        if old_header in old_headers:
+            with tempfile.NamedTemporaryFile(mode="w", dir=csv_path.parent, delete=False, encoding="utf-8") as stream:
+                temporary = Path(stream.name)
+                try:
+                    stream.write(header + "\n")
+                    missing = header.count(",") - old_header.count(",")
+                    for row in rows:
+                        stream.write(row.rstrip("\r\n") + "," * missing + "\n")
+                    stream.close()
+                    temporary.replace(csv_path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+    else:
+        csv_path.write_text(header + "\n", encoding="utf-8")
     source = _sanitize_csv_string(cpu_temp_source)
     line = (
         f"{t.isoformat(timespec='seconds')},{cpu_total_pct:.3f},{mem_used_pct:.3f},"
         f"{mem_used_gb:.3f},{mem_total_gb:.3f},"
-        f"{disk_fs_used_pct:.3f},{disk_fs_used_gb:.3f},{disk_fs_free_gb:.3f},"
-        f"{disk_fs_total_gb:.3f},{disk_project_used_gb:.3f},"
-        f"{_format_optional_csv_float(cpu_temp_c)},{source},"
-        f"{_format_optional_csv_float(cpu_temp_crit_c)},{str(bool(thermal_sample_ok)).lower()}\n"
+        f"{disk_fs_used_pct:.3f},{disk_fs_used_gb:.3f},{disk_fs_free_gb:.3f},{disk_fs_total_gb:.3f},"
+        f"{disk_project_used_gb:.3f},{_format_optional_csv_float(cpu_temp_c)},{source},"
+        f"{_format_optional_csv_float(cpu_temp_crit_c)},{str(bool(thermal_sample_ok)).lower()},"
+        + ",".join(_format_optional_csv_float(value) for value in extra_cpu)
     )
-    with csv_path.open("a", encoding="utf-8") as f:
-        if is_new:
-            f.write(
-                "timestamp,cpu_total_pct,mem_used_pct,mem_used_gb,mem_total_gb,"
-                "disk_fs_used_pct,disk_fs_used_gb,disk_fs_free_gb,"
-                "disk_fs_total_gb,disk_project_used_gb,"
-                "cpu_temp_c,cpu_temp_source,cpu_temp_crit_c,thermal_sample_ok\n"
-            )
-        f.write(line)
+    with csv_path.open("a", encoding="utf-8") as stream:
+        stream.write(line + "\n")
 
 
 def _csv_float(row: dict[str, str], key: str, *, default: float = 0.0) -> float:
@@ -764,7 +817,8 @@ def capture_perf_snapshot(cfg: PerfMonitorConfig, out_dir: Path | None = None) -
         cpu_value = float(psutil.cpu_percent(interval=None))
         fs_used_pct, fs_used_gb, fs_free_gb, fs_total_gb = _filesystem_disk_usage_gb(cfg.project_dir)
         project_used_gb = _directory_size_gb(cfg.project_dir)
-        thermal = _sample_cpu_temperature_c()
+        thermal = (_sample_cpu_temperature_c() if "temperature" in (cfg.metrics or DEFAULT_METRICS)
+                   else CpuThermalSample(None, "unavailable"))
 
         timestamps.append(now)
         cpu_pct.append(cpu_value)
@@ -812,6 +866,8 @@ def capture_perf_snapshot(cfg: PerfMonitorConfig, out_dir: Path | None = None) -
                 temperature_reporting_levels_c=(
                     cfg.temperature_reporting_levels_c
                 ),
+                metrics=cfg.metrics, show_footer=cfg.show_footer,
+                cpu_columns={field: _cpu_history(rows, field) + [None] for field in CPU_FIELDS},
             )
             _render_phase_timeline(
                 out_dir / "project_perf_phases.png",
@@ -822,6 +878,52 @@ def capture_perf_snapshot(cfg: PerfMonitorConfig, out_dir: Path | None = None) -
     except Exception as exc:  # pragma: no cover - final monitoring is best effort
         logger.warning("Performance monitor final snapshot failed for {}: {}", cfg.project_dir, exc)
         return False
+
+
+def _draw_reading_guide(fig, rows: list[tuple[str, str]]) -> float:
+    """Wrap the reading guide to the figure's available text width."""
+    if not rows:
+        return 0.0
+
+    from matplotlib.font_manager import FontProperties
+
+    renderer = fig.canvas.get_renderer()
+    body = FontProperties(size=7)
+    heading = FontProperties(size=7, weight="bold")
+    left, right = 0.03, 0.97
+
+    def text_width(text, properties):
+        return renderer.get_text_width_height_descent(text, properties, ismath=False)[0]
+
+    wrapped = []
+    for name, description in rows:
+        name_width = text_width(name + " ", heading)
+        width = (right - left) * fig.bbox.width
+        line, lines = "", []
+        for word in description.split():
+            candidate = f"{line} {word}" if line else word
+            budget = width if lines else width - name_width
+            if line and text_width(candidate, body) > budget:
+                lines.append(line)
+                line = word
+            else:
+                line = candidate
+        lines.append(line)
+        wrapped.append((name, name_width / fig.bbox.width, lines))
+
+    row_heights = [0.125 * len(lines) + 0.08 for _, _, lines in wrapped]
+    footer_height = sum(row_heights) + 0.10
+    height = fig.get_figheight() + footer_height
+    fig.set_figheight(height)
+    y = footer_height - 0.05
+    for (name, name_offset, lines), row_height in zip(wrapped, row_heights):
+        fig.text(left, y / height, name, va="top", fontproperties=heading)
+        fig.text(left + name_offset, y / height, lines[0], va="top", fontproperties=body)
+        if len(lines) > 1:
+            fig.text(left, (y - 0.125) / height, "\n".join(lines[1:]),
+                     va="top", fontproperties=body, linespacing=1.2)
+        y -= row_height
+    return footer_height
 
 
 def _render_plot(
@@ -838,10 +940,18 @@ def _render_plot(
     cpu_temp_c: List[float | None] | None = None,
     cpu_temp_crit_c: List[float | None] | None = None,
     temperature_reporting_levels_c: tuple[float, ...] = (85.0, 90.0, 95.0),
+    metrics: tuple[str, ...] | None = None,
+    show_footer: bool = True,
+    cpu_columns: dict[str, list[float | None]] | None = None,
 ) -> None:
     if not timestamps or plt is None:
         return
 
+    selected = metrics or DEFAULT_METRICS
+    if "temperature" not in selected:
+        cpu_temp_c = cpu_temp_crit_c = None
+    if "project-size" not in selected:
+        disk_project_used_gb = None
     full_timestamps = list(timestamps)
     full_project_size = list(disk_project_used_gb or [])
     full_temp = _optional_plot_series(cpu_temp_c)
@@ -884,24 +994,64 @@ def _render_plot(
         else []
     )
 
-    fig, ax1 = plt.subplots(figsize=PROJECT_PERF_FIGSIZE)
+    width, height = PROJECT_PERF_FIGSIZE
+    if metrics is not None:
+        height *= 1.22
+    fig, ax1 = plt.subplots(figsize=(width, height))
+    shown = []
+    equivalents_axis = None
+    columns = cpu_columns or {}
+    for key, field, label, color in (
+        ("model-cpu", CPU_FIELDS[0], "Process CPU [%]", "#440154"),
+        ("cpu-wait", CPU_FIELDS[3], "CPU pressure (some avg60) [%]", "#31688E"),
+    ):
+        if key not in selected:
+            continue
+        data = columns.get(field, [])
+        if key == "model-cpu" and not any(value is not None for value in data):
+            data = columns.get(CPU_FIELDS[1], [])
+            if any(value is not None for value in data):
+                equivalents_axis = ax1.twinx()
+                equivalents_axis.spines["right"].set_position(("axes", 1.16 if cpu_temp_c else 1.08))
+                equivalents_axis.set_ylabel("Process CPU [CPU equivalents]")
+                equivalents_axis.plot(timestamps, [data[i] for i in indices], color=color, linewidth=1.2,
+                                      label="Process CPU [CPU equivalents]")
+                shown.append(key)
+        elif any(value is not None for value in data):
+            series = _gap_broken_series(timestamps, [data[i] for i in indices], missing=None)
+            ax1.plot(timestamps, series, label=label, color=color, linewidth=1.2)
+            shown.append(key)
 
-    ax1.plot(timestamps, cpu_pct, label="CPU [%]", color=PERF_PLOT_COLORS["cpu"])
-    ax1.plot(timestamps, mem_pct, label="RAM [%]", color=PERF_PLOT_COLORS["ram"])
+    if "host-cpu" in selected:
+        ax1.plot(timestamps, cpu_pct, label="CPU [%]", color=PERF_PLOT_COLORS["cpu"] if metrics is None else "#414487", linewidth=1.2 if metrics is not None else None)
+        shown.append("host-cpu")
+    if "ram" in selected:
+        ax1.plot(timestamps, mem_pct, label="RAM [%]" if metrics is None else "System RAM [%]",
+                 color=PERF_PLOT_COLORS["ram"] if metrics is None else "#1F9E89",
+                 linewidth=1.2 if metrics is not None else None)
+        shown.append("ram")
     ax1.set_ylabel("CPU / RAM [%]")
-    ax1.set_ylim(bottom=0)
+    ax1.set_ylim(bottom=0, top=100 if metrics is not None else None)
     ax1.grid(True, alpha=0.3)
 
     ax2 = ax1.twinx()
+    if metrics is not None:
+        ax1.set_zorder(ax2.get_zorder() + 1)
+        ax1.patch.set_visible(False)
     if disk_project_used_gb:
+        shown.append("project-size")
         ax2.plot(
             timestamps,
             disk_project_used_gb,
             label="Project size [GB]",
-            color=PERF_PLOT_COLORS["project_size"],
+            color=PERF_PLOT_COLORS["project_size"] if metrics is None else "#999999",
+            linewidth=0.9 if metrics is not None else None,
             linestyle="-",
         )
-    ax2.set_ylabel("Project size [GB]")
+    if disk_project_used_gb:
+        ax2.set_ylabel("Project size [GB]")
+    else:
+        ax2.set_yticks([])
     ax2.set_ylim(bottom=0)
 
     ax3 = None
@@ -910,12 +1060,13 @@ def _render_plot(
     cpu_temp_crit_plot = _optional_plot_series(cpu_temp_crit_c)
     cpu_temp_crit_values = [value for value in cpu_temp_crit_plot if value is not None]
     if cpu_temp_values:
+        shown.append("temperature")
         ax3 = ax1.twinx()
         ax3.plot(
             timestamps,
             cpu_temp_plot,
             label="CPU temp [°C]",
-            color=PERF_PLOT_COLORS["cpu_temp"],
+            color=PERF_PLOT_COLORS["cpu_temp"] if metrics is None else "#5EC962",
             linewidth=1.4,
         )
         if cpu_temp_crit_values:
@@ -932,6 +1083,8 @@ def _render_plot(
         ax3.set_ylim(bottom=0, top=temp_axis_top)
 
     axes = [ax1, ax2] + ([ax3] if ax3 is not None else [])
+    if equivalents_axis is not None:
+        axes.append(equivalents_axis)
     lines = [line for axis in axes for line in axis.get_lines()]
     labels = [line.get_label() for line in lines]
     ax1.legend(
@@ -940,7 +1093,8 @@ def _render_plot(
         loc="upper center",
         bbox_to_anchor=(0.5, -0.26),
         fontsize=8,
-        ncol=len(labels),
+        ncol=max(1, len(labels)),
+        columnspacing=1.0, handlelength=1.4,
         frameon=False,
     )
 
@@ -972,26 +1126,37 @@ def _render_plot(
                 for level in temperature_reporting_levels_c
             )
         )
-    summary_parts.extend(
-        [
-            f"Peak RAM: {max(mem_used_gb or [0]):.1f} / {max(mem_total_gb or [0]):.1f} GB",
-            f"Project: peak {peak_project_size:.1f} GB \N{RIGHTWARDS ARROW} final {final_project_size:.1f} GB",
-        ]
-    )
+    if "ram" in selected:
+        summary_parts.append(f"Peak RAM: {max(mem_used_gb or [0]):.1f} / {max(mem_total_gb or [0]):.1f} GB")
+    if "project-size" in selected:
+        summary_parts.append(f"Project: peak {peak_project_size:.1f} GB → final {final_project_size:.1f} GB")
     summary = "   ".join(summary_parts)
     if temperature_hours_summary is not None:
         summary += "\n" + temperature_hours_summary
+    paragraphs = []
+    if metrics is not None and show_footer:
+        for key in shown:
+            name, explanation = METRIC_GUIDE[key]
+            if key == "model-cpu" and equivalents_axis is not None:
+                explanation = "shows CPU time as fully used logical CPUs when the allocation cannot be determined."
+            paragraphs.append((name, explanation))
+    footer_height = _draw_reading_guide(fig, paragraphs)
+    full_height = height + footer_height
     fig.text(0.5, 0.985, summary, ha="center", va="top", fontsize=9)
 
     right_margin = PERF_PLOT_RIGHT_MARGIN_WITH_TEMPERATURE if ax3 is not None else 0.91
+    if equivalents_axis is not None:
+        right_margin = 0.75 if ax3 is not None else 0.81
     fig.subplots_adjust(
-        left=0.075,
+        left=0.09 if metrics is not None else 0.075,
         right=right_margin,
-        top=0.78 if temperature_hours_summary is not None else 0.86,
-        bottom=0.27,
+        top=(footer_height + (0.78 if temperature_hours_summary is not None else 0.86) * height) / full_height,
+        bottom=(footer_height + 0.27 * height) / full_height,
     )
+    if timestamps[0] < timestamps[-1]:
+        ax1.set_xlim(timestamps[0], timestamps[-1])
     _show_every_second_time_label(ax1)
-    if ax3 is not None:
+    if ax3 is not None and equivalents_axis is None:
         _layout_performance_right_axes(fig, ax1, ax2, ax3)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     force_figure_text_black(fig, axes)
@@ -1210,6 +1375,7 @@ def cli_main(argv: List[str] | None = None) -> int:
         help="Recursive project directory disk scan interval in seconds (default: 150)",
     )
     p.add_argument("--log-level", default="INFO", help="Log level (default: INFO)")
+    add_perf_arguments(p)
     args = p.parse_args(argv)
 
     logger.remove()
@@ -1231,6 +1397,7 @@ def cli_main(argv: List[str] | None = None) -> int:
             args.disk_scan_interval or DEFAULT_DISK_SCAN_INTERVAL_SEC
         ),
         run_start=datetime.utcnow(),
+        metrics=args.perf_metrics, show_footer=not args.no_perf_footer,
     )
     stop_event = Event()
     try:
